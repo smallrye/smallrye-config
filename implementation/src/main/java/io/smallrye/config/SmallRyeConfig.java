@@ -146,7 +146,7 @@ public class SmallRyeConfig implements Config, Serializable {
         });
 
         if (getOptionalValue(SMALLRYE_CONFIG_MAPPING_VALIDATE_UNKNOWN, boolean.class).orElse(true)) {
-            context.reportUnknown(mappingsBuilder.getIgnores());
+            context.reportUnknown(mappingsBuilder.getIgnores(), mappingsBuilder.getUnknownReporter());
         }
 
         List<ConfigValidationException.Problem> problems = context.getProblems();
