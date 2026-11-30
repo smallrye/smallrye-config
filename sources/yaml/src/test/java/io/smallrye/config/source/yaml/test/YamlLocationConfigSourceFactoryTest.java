@@ -8,10 +8,18 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Collections;
+
+import org.eclipse.microprofile.config.spi.ConfigSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.io.TempDir;
 
+import io.smallrye.config.ConfigSourceContext;
+import io.smallrye.config.ConfigSourceFactory;
 import io.smallrye.config.SmallRyeConfig;
 import io.smallrye.config.SmallRyeConfigBuilder;
 import io.smallrye.config.source.yaml.YamlConfigSource;
@@ -111,6 +119,32 @@ class YamlLocationConfigSourceFactoryTest {
     @Test
     void missingFile() {
         assertThrows(IllegalArgumentException.class, () -> buildConfig("file:/not-found.yaml"));
+    }
+
+    @Test
+    void locationsInFactoryContext(@TempDir Path tempDir) throws Exception {
+        Files.writeString(tempDir.resolve("config.yml"), "factory:\n  url: location\n");
+
+        ContextValueConfigSourceFactory factory = new ContextValueConfigSourceFactory();
+        SmallRyeConfig config = new SmallRyeConfigBuilder()
+                .addDiscoveredSources()
+                .addDefaultInterceptors()
+                .withSources(factory)
+                .withDefaultValue(SMALLRYE_CONFIG_LOCATIONS, tempDir.resolve("config.yml").toUri().toString())
+                .build();
+
+        assertEquals("location", config.getConfigValue("factory.url").getValue());
+        assertEquals("location", factory.url);
+    }
+
+    static class ContextValueConfigSourceFactory implements ConfigSourceFactory {
+        String url;
+
+        @Override
+        public Iterable<ConfigSource> getConfigSources(final ConfigSourceContext context) {
+            url = context.getValue("factory.url").getValue();
+            return Collections.emptyList();
+        }
     }
 
     private static SmallRyeConfig buildConfig(String... locations) {
