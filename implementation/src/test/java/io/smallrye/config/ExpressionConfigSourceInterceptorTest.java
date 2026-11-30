@@ -1,7 +1,7 @@
 package io.smallrye.config;
 
-import static java.util.stream.Collectors.toList;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -103,7 +103,7 @@ class ExpressionConfigSourceInterceptorTest {
     void infiniteExpansion() {
         SmallRyeConfig config = buildConfig("my.prop", "${my.prop}");
 
-        assertThrows(IllegalArgumentException.class, () -> config.getConfigValue("my.prop").getValue(),
+        assertThrows(IllegalArgumentException.class, () -> config.getConfigValue("my.prop"),
                 "Recursive expression expansion is too deep for my.prop");
     }
 
@@ -236,8 +236,148 @@ class ExpressionConfigSourceInterceptorTest {
 
         assertNotNull(configValue);
 
-        // No exception is thrown, only null is returned
         assertNull(configValue.getValue());
+    }
+
+    @Test
+    void expandExpression() {
+        SmallRyeConfig config = buildConfig("my.prop", "1234", "compose", "my.prop", "nested", "${my.prop}");
+
+        assertEquals("1234", config.expandExpression("${my.prop}").getValue());
+        assertEquals("http://1234/path", config.expandExpression("http://${my.prop}/path").getValue());
+        assertEquals("12341234", config.expandExpression("${my.prop}${nested}").getValue());
+        assertEquals("1234", config.expandExpression("${${compose}}").getValue());
+        assertEquals("default", config.expandExpression("${missing:default}").getValue());
+        assertEquals("1234", config.expandExpression("${missing:${my.prop}}").getValue());
+
+        ConfigValue expanded = config.expandExpression("http://${my.prop}/path");
+        assertEquals("http://${my.prop}/path", expanded.getName());
+        assertEquals("http://${my.prop}/path", expanded.getRawValue());
+        assertFalse(expanded.isSecret());
+        assertEquals(1234, config.convertValue(config.expandExpression("${my.prop}"), config.requireConverter(Integer.class)));
+
+        assertEquals("http://localhost/path", config.expandExpression("http://localhost/path").getValue());
+        assertEquals("my.prop", config.expandExpression("my.prop").getValue());
+        assertEquals("", config.expandExpression("").getValue());
+
+        assertThrows(NullPointerException.class, () -> config.expandExpression(null));
+    }
+
+    @Test
+    void expandEscape() {
+        SmallRyeConfig config = buildConfig("my.prop", "1234", "escaped", "\\${my.prop}");
+
+        assertEquals("${my.prop}", config.expandExpression("\\${my.prop}").getValue());
+        assertEquals("$1234", config.expandExpression("$${my.prop}").getValue());
+        assertEquals("${my.prop}", config.getConfigValue("escaped").getValue());
+        assertEquals("${my.prop}/path", config.expandExpression("${escaped}/path").getValue());
+    }
+
+    @Test
+    void expandProblems() {
+        SmallRyeConfig config = buildConfig("my.prop", "1234", "nested", "${missing.nested}");
+
+        assertFalse(config.expandExpression("${my.prop}").hasProblems());
+        assertFalse(config.expandExpression("${missing:default}").hasProblems());
+
+        ConfigValue missing = config.expandExpression("http://${missing}/path");
+        assertNull(missing.getValue());
+        assertTrue(missing.hasProblems());
+        assertEquals(1, missing.getProblems().size());
+        assertEquals("SRCFG00011: Could not expand value missing in property http://${missing}/path",
+                missing.getProblems().get(0).getMessage());
+        NoSuchElementException exception = assertThrows(NoSuchElementException.class,
+                () -> config.convertValue(missing, config.requireConverter(String.class)));
+        assertEquals("SRCFG00011: Could not expand value missing in property http://${missing}/path",
+                exception.getMessage());
+        assertEquals(Optional.empty(),
+                config.convertValue(missing, Converters.newOptionalConverter(config.requireConverter(String.class))));
+
+        ConfigValue multiple = config.expandExpression("${one}-${my.prop}-${two}");
+        assertNull(multiple.getValue());
+        assertEquals(2, multiple.getProblems().size());
+        assertEquals("SRCFG00011: Could not expand value one in property ${one}-${my.prop}-${two}",
+                multiple.getProblems().get(0).getMessage());
+        assertEquals("SRCFG00011: Could not expand value two in property ${one}-${my.prop}-${two}",
+                multiple.getProblems().get(1).getMessage());
+
+        ConfigValue nested = config.expandExpression("${nested}-${missing}");
+        assertNull(nested.getValue());
+        assertEquals(2, nested.getProblems().size());
+        assertEquals("SRCFG00011: Could not expand value missing.nested in property nested",
+                nested.getProblems().get(0).getMessage());
+        assertEquals("SRCFG00011: Could not expand value missing in property ${nested}-${missing}",
+                nested.getProblems().get(1).getMessage());
+    }
+
+    @Test
+    void expandInfinite() {
+        SmallRyeConfig config = buildConfig("my.prop", "${my.prop}");
+
+        assertThrows(IllegalArgumentException.class, () -> config.expandExpression("${my.prop}"));
+    }
+
+    @Test
+    void expandProfile() {
+        SmallRyeConfig config = new SmallRyeConfigBuilder()
+                .addDefaultInterceptors()
+                .withProfile("prof")
+                .withSources(KeyValuesConfigSource.config("my.prop", "1234", "%prof.my.prop", "5678"))
+                .build();
+
+        assertEquals("5678", config.expandExpression("${my.prop}").getValue());
+    }
+
+    @Test
+    void expandSecrets() {
+        SmallRyeConfig config = new SmallRyeConfigBuilder()
+                .addDefaultInterceptors()
+                .withSecretKeysHandlers(new SecretKeysHandler() {
+                    @Override
+                    public String decode(final String secret) {
+                        return "decoded-" + secret;
+                    }
+
+                    @Override
+                    public String getName() {
+                        return "handler";
+                    }
+                })
+                .withSources(KeyValuesConfigSource.config("my.prop", "1234", "my.handler", "${handler::secret}",
+                        "my.secret", "secret"))
+                .withSecretKeys("my.secret")
+                .build();
+
+        assertFalse(config.expandExpression("${my.prop}").isSecret());
+
+        ConfigValue handler = config.expandExpression("${handler::value}/path");
+        assertEquals("decoded-value/path", handler.getValue());
+        assertTrue(handler.isSecret());
+
+        ConfigValue nestedHandler = config.expandExpression("${my.prop}-${my.handler}");
+        assertEquals("1234-decoded-secret", nestedHandler.getValue());
+        assertTrue(nestedHandler.isSecret());
+        assertThrows(SecurityException.class, () -> config.expandExpression("${my.prop}-${my.secret}"));
+
+        ConfigValue secret = SecretKeys.doUnlocked(() -> config.expandExpression("${my.prop}-${my.secret}"));
+        assertEquals("1234-secret", secret.getValue());
+        assertTrue(secret.isSecret());
+        assertFalse(secret.hasProblems());
+    }
+
+    @Test
+    void expandDisabled() {
+        SmallRyeConfig config = buildConfig("my.prop", "1234");
+        assertEquals("${my.prop}", Expressions.withoutExpansion(() -> config.expandExpression("${my.prop}").getValue()));
+        assertEquals("1234", config.expandExpression("${my.prop}").getValue());
+
+        SmallRyeConfig disabled = buildConfig("my.prop", "1234", "mp.config.property.expressions.enabled", "false");
+        assertEquals("${my.prop}", disabled.expandExpression("${my.prop}").getValue());
+
+        SmallRyeConfig noInterceptors = new SmallRyeConfigBuilder()
+                .withSources(KeyValuesConfigSource.config("my.prop", "1234"))
+                .build();
+        assertEquals("${my.prop}", noInterceptors.expandExpression("${my.prop}").getValue());
     }
 
     private static SmallRyeConfig buildConfig(String... keyValues) {

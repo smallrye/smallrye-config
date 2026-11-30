@@ -539,12 +539,58 @@ public interface Config extends org.eclipse.microprofile.config.Config {
      * A {@link ConfigValue} is always returned even if a property name cannot be found. In this case, every method in
      * {@link ConfigValue} returns {@code null}, or the default value for primitive types, except for
      * {@link ConfigValue#getName()}, which includes the original property name being looked up.
+     * <p>
+     * A {@link ConfigValue} is also returned if the configuration value contains an expression that references a
+     * property name that cannot be found and has no default value. In this case, {@link ConfigValue#getValue()}
+     * returns {@code null}, and {@link ConfigValue#getProblems()} includes the expressions that could not be
+     * expanded. Any other failure to expand an expression throws an exception.
      *
      * @param name The configuration property name to look for in the configuration
      * @return the resolved property value as a {@link ConfigValue}
+     * @throws IllegalArgumentException if the expansion of nested expressions is too deep
+     * @throws java.util.NoSuchElementException if an expression references a {@link SecretKeysHandler} that cannot
+     *         be found
+     * @throws SecurityException if the property name or an expression references a secret key, and the
+     *         {@linkplain SecretKeys secret keys} are locked
      */
     @Override
     ConfigValue getConfigValue(String name);
+
+    /**
+     * Returns the {@link ConfigValue} for the specified value, with its configuration expressions expanded from the
+     * underlying {@linkplain ConfigSource configuration sources}.
+     * <p>
+     * The specified value is not a property name, and no lookup is performed for it. Instead, the value is
+     * expanded as if it were the value of a configuration property, including nested expressions, default values,
+     * escapes, and {@linkplain SecretKeysHandler secret keys handlers}. A value of
+     * <code>${server.host}:${server.port:8080}</code> results in {@code localhost:8080}, considering the
+     * configuration {@code server.host=localhost} and no configuration for {@code server.port}.
+     * <p>
+     * The value is returned unchanged if it does not contain any expressions, or if the expansion of expressions is
+     * disabled, either with {@link Expressions#withoutExpansion(java.util.function.Supplier)} or with the
+     * configuration property {@code mp.config.property.expressions.enabled}.
+     * <p>
+     * A {@link ConfigValue} is returned even if an expression references a property name that cannot be found and
+     * has no default value. In this case, {@link ConfigValue#getValue()} returns {@code null}, and
+     * {@link ConfigValue#getProblems()} includes the expressions that could not be expanded. Converting such a
+     * {@link ConfigValue} with {@link Config#convertValue(ConfigValue, Converter)} throws a
+     * {@link java.util.NoSuchElementException}. Any other failure to expand an expression throws an exception.
+     *
+     * @param value The value with the configuration expressions to expand
+     * @return the expanded value as a {@link ConfigValue}, with the specified value as the name, and marked as a
+     *         secret if the expansion includes a secret
+     * @throws NullPointerException if the specified value is {@code null}
+     * @throws IllegalArgumentException if the expansion of nested expressions is too deep
+     * @throws java.util.NoSuchElementException if an expression references a {@link SecretKeysHandler} that cannot
+     *         be found
+     * @throws SecurityException if an expression references a secret key, and the
+     *         {@linkplain SecretKeys secret keys} are locked
+     *
+     * @see Config#getConfigValue(String)
+     * @see Config#convertValue(ConfigValue, Converter)
+     * @see Expressions
+     */
+    ConfigValue expandExpression(String value);
 
     /**
      * Returns the value for the specified configuration name from the underlying

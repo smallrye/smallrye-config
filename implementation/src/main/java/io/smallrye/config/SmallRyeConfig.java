@@ -40,6 +40,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.NoSuchElementException;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
@@ -429,6 +430,12 @@ public class SmallRyeConfig implements Config, Serializable {
     public ConfigValue getConfigValue(final String name) {
         final ConfigValue configValue = configSources.getInterceptorChain().proceed(name);
         return configValue != null ? configValue : ConfigValue.builder().withName(name).build();
+    }
+
+    @Override
+    public ConfigValue expandExpression(final String value) {
+        Objects.requireNonNull(value, "value");
+        return configSources.expand(ConfigValue.builder().withName(value).withValue(value).withRawValue(value).build());
     }
 
     @Override
@@ -1044,6 +1051,18 @@ public class SmallRyeConfig implements Config, Serializable {
 
         ConfigSourceInterceptorContext getInterceptorChain() {
             return interceptorChain;
+        }
+
+        ConfigValue expand(final ConfigValue configValue) {
+            // Find the expression interceptor in the chain, and expand with the chain below it
+            ConfigSourceInterceptorContext context = interceptorChain;
+            while (context instanceof SmallRyeConfigSourceInterceptorContext current) {
+                if (current.interceptor instanceof ExpressionConfigSourceInterceptor expressionInterceptor) {
+                    return expressionInterceptor.expand(current.next, configValue);
+                }
+                context = current.next;
+            }
+            return configValue;
         }
 
         PropertyNames getPropertyNames() {

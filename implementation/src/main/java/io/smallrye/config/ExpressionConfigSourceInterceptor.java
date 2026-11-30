@@ -64,6 +64,22 @@ public class ExpressionConfigSourceInterceptor implements ConfigSourceIntercepto
             return null;
         }
 
+        return expand(context, name, configValue, depth);
+    }
+
+    ConfigValue expand(final ConfigSourceInterceptorContext context, final ConfigValue configValue) {
+        if (!Expressions.isEnabled() || !enabled || configValue.getValue() == null) {
+            return configValue;
+        }
+        return expand(context, configValue.getName(), configValue, 1);
+    }
+
+    private ConfigValue expand(
+            final ConfigSourceInterceptorContext context,
+            final String name,
+            final ConfigValue configValue,
+            final int depth) {
+
         // Avoid extra StringBuilder allocations from Expression
         if (!configValue.getValue().contains("${")) {
             return configValue;
