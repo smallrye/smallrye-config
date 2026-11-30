@@ -27,6 +27,7 @@ import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Properties;
 
 import org.eclipse.microprofile.config.spi.ConfigSource;
@@ -550,6 +551,73 @@ class PropertiesLocationConfigSourceFactoryTest {
         assertEquals("base", config.getConfigValue("only-in-base").getValue());
         assertEquals("prod", config.getConfigValue("only-in-prod").getValue());
         assertEquals("prod", config.getConfigValue("my.prop").getValue());
+    }
+
+    @Test
+    void locationsOverrideInFactoryContext(@TempDir Path tempDir) throws Exception {
+        Properties properties = new Properties();
+        properties.setProperty("config_ordinal", "1000");
+        properties.setProperty("factory.url", "location");
+        try (FileOutputStream out = new FileOutputStream(tempDir.resolve("config.properties").toFile())) {
+            properties.store(out, null);
+        }
+
+        ContextValueConfigSourceFactory factory = new ContextValueConfigSourceFactory();
+        SmallRyeConfig config = new SmallRyeConfigBuilder()
+                .addDiscoveredSources()
+                .addDefaultInterceptors()
+                .withSources(config("factory.url", "main"))
+                .withSources(factory)
+                .withDefaultValue(SMALLRYE_CONFIG_LOCATIONS, tempDir.resolve("config.properties").toUri().toString())
+                .build();
+
+        assertEquals("location", config.getConfigValue("factory.url").getValue());
+        assertEquals(config.getConfigValue("factory.url").getValue(), factory.url);
+    }
+
+    @Test
+    void locationsInConfigurableFactoryContext(@TempDir Path tempDir) throws Exception {
+        Properties properties = new Properties();
+        properties.setProperty("factory.url", "location");
+        try (FileOutputStream out = new FileOutputStream(tempDir.resolve("config.properties").toFile())) {
+            properties.store(out, null);
+        }
+
+        MappingValueConfigSourceFactory factory = new MappingValueConfigSourceFactory();
+        SmallRyeConfig config = new SmallRyeConfigBuilder()
+                .addDiscoveredSources()
+                .addDefaultInterceptors()
+                .withSources(factory)
+                .withDefaultValue(SMALLRYE_CONFIG_LOCATIONS, tempDir.resolve("config.properties").toUri().toString())
+                .build();
+
+        assertEquals("location", config.getConfigValue("factory.url").getValue());
+        assertEquals("location", factory.url);
+    }
+
+    static class ContextValueConfigSourceFactory implements ConfigSourceFactory {
+        String url;
+
+        @Override
+        public Iterable<ConfigSource> getConfigSources(final ConfigSourceContext context) {
+            url = context.getValue("factory.url").getValue();
+            return Collections.emptyList();
+        }
+    }
+
+    @ConfigMapping(prefix = "factory")
+    interface FactoryConfig {
+        Optional<String> url();
+    }
+
+    static class MappingValueConfigSourceFactory implements ConfigSourceFactory.ConfigurableConfigSourceFactory<FactoryConfig> {
+        String url;
+
+        @Override
+        public Iterable<ConfigSource> getConfigSources(final ConfigSourceContext context, final FactoryConfig config) {
+            url = config.url().orElse(null);
+            return Collections.emptyList();
+        }
     }
 
     private static SmallRyeConfig buildConfig(String... locations) {

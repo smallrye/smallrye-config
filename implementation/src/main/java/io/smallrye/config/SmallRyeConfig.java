@@ -879,56 +879,71 @@ public class SmallRyeConfig implements Config, Serializable {
 
             // Init all profile sources first
             List<ConfigSource> profileSources = new ArrayList<>();
+            List<ConfigurableConfigSource> configurableSources = getConfigurableSources(sources);
             ConfigSourceContext mainContext = new SmallRyeConfigSourceContext(current, profiles, sources);
-            for (ConfigurableConfigSource profileSource : getConfigurableSources(sources)) {
+            for (ConfigurableConfigSource profileSource : configurableSources) {
                 if (profileSource.getFactory() instanceof ProfileConfigSourceFactory) {
                     profileSources.addAll(profileSource.getConfigSources(mainContext));
                 }
             }
 
-            // Sort the profiles sources with the main sources
-            List<ConfigSourceWithPriority> currentSources = mapSources(sources, profileSources);
-
             // Rebuild the chain with the profiles sources, so profiles values are also available in factories
-            SmallRyeConfigSourceInterceptorContext.InterceptorChain chain = new SmallRyeConfigSourceInterceptorContext.InterceptorChain();
-            ConfigSourceInterceptorContext context = new SmallRyeConfigSourceInterceptorContext(EMPTY, null, chain);
-            context = new SmallRyeConfigSourceInterceptorContext(
-                    new SmallRyeConfigSources(currentSources, true), context, chain);
-            for (ConfigSourceInterceptor interceptor : negativeInterceptors) {
-                context = new SmallRyeConfigSourceInterceptorContext(interceptor, context, chain);
-            }
-            context = new SmallRyeConfigSourceInterceptorContext(
-                    new SmallRyeConfigSources(currentSources, false), context, chain);
-            for (ConfigSourceInterceptor interceptor : positiveInterceptors) {
-                context = new SmallRyeConfigSourceInterceptorContext(interceptor, context, chain);
-            }
+            ConfigSourceContext profileContext = buildContext(mapSources(sources, profileSources), negativeInterceptors,
+                    positiveInterceptors, profiles);
 
-            // Init remaining sources, coming from SmallRyeConfig
-            int countSourcesFromLocations = 0;
-            List<ConfigSource> lateSources = new ArrayList<>();
-            ConfigSourceContext profileContext = new SmallRyeConfigSourceContext(context, profiles,
-                    currentSources.stream().map(ConfigSourceWithPriority::getSource).collect(toList()));
-            for (ConfigurableConfigSource lateSource : getConfigurableSources(sources)) {
-                if (!(lateSource.getFactory() instanceof ProfileConfigSourceFactory)) {
-                    List<ConfigSource> configSources = lateSource.getConfigSources(profileContext);
-
-                    if (lateSource.getFactory() instanceof AbstractLocationConfigSourceFactory) {
-                        countSourcesFromLocations = countSourcesFromLocations + configSources.size();
-                    }
-
-                    lateSources.addAll(configSources);
+            // Init the sources coming from smallrye.config.locations
+            List<ConfigSource> locationSources = new ArrayList<>();
+            for (ConfigurableConfigSource locationSource : configurableSources) {
+                if (locationSource.getFactory() instanceof AbstractLocationConfigSourceFactory) {
+                    locationSources.addAll(locationSource.getConfigSources(profileContext));
                 }
             }
 
-            if (countSourcesFromLocations == 0 && builder.isAddDiscoveredSources()) {
+            if (locationSources.isEmpty() && builder.isAddDiscoveredSources()) {
                 ConfigValue locations = profileContext.getValue(SMALLRYE_CONFIG_LOCATIONS);
                 if (locations != null && locations.getValue() != null) {
                     ConfigLogging.log.configLocationsNotFound(SMALLRYE_CONFIG_LOCATIONS, locations.getValue());
                 }
             }
 
+            // Rebuild the chain with the locations sources, so locations values are also available in factories
+            ConfigSourceContext locationContext = profileContext;
+            if (!locationSources.isEmpty()) {
+                locationContext = buildContext(mapSources(sources, profileSources, locationSources), negativeInterceptors,
+                        positiveInterceptors, profiles);
+            }
+
+            // Init remaining sources. These do not contribute values to each other, because their order is unknown
+            List<ConfigSource> lateSources = new ArrayList<>(locationSources);
+            for (ConfigurableConfigSource lateSource : configurableSources) {
+                if (!(lateSource.getFactory() instanceof ProfileConfigSourceFactory)
+                        && !(lateSource.getFactory() instanceof AbstractLocationConfigSourceFactory)) {
+                    lateSources.addAll(lateSource.getConfigSources(locationContext));
+                }
+            }
+
             // Sort the final sources
             return mapSources(sources, profileSources, lateSources);
+        }
+
+        private static ConfigSourceContext buildContext(
+                final List<ConfigSourceWithPriority> sources,
+                final List<ConfigSourceInterceptor> negativeInterceptors,
+                final List<ConfigSourceInterceptor> positiveInterceptors,
+                final List<String> profiles) {
+
+            SmallRyeConfigSourceInterceptorContext.InterceptorChain chain = new SmallRyeConfigSourceInterceptorContext.InterceptorChain();
+            ConfigSourceInterceptorContext context = new SmallRyeConfigSourceInterceptorContext(EMPTY, null, chain);
+            context = new SmallRyeConfigSourceInterceptorContext(new SmallRyeConfigSources(sources, true), context, chain);
+            for (ConfigSourceInterceptor interceptor : negativeInterceptors) {
+                context = new SmallRyeConfigSourceInterceptorContext(interceptor, context, chain);
+            }
+            context = new SmallRyeConfigSourceInterceptorContext(new SmallRyeConfigSources(sources, false), context, chain);
+            for (ConfigSourceInterceptor interceptor : positiveInterceptors) {
+                context = new SmallRyeConfigSourceInterceptorContext(interceptor, context, chain);
+            }
+            return new SmallRyeConfigSourceContext(context, profiles,
+                    sources.stream().map(ConfigSourceWithPriority::getSource).collect(toList()));
         }
 
         private static List<ConfigSource> getSources(final List<ConfigSourceWithPriority> sourceWithPriorities) {
