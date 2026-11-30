@@ -110,11 +110,13 @@ public class ConfigValue implements org.eclipse.microprofile.config.ConfigValue 
     }
 
     /**
-     * If the configuration is a secret key. Secret keys are only accessible with
-     * {@link SecretKeys#doUnlocked(java.util.function.Supplier)}, so a secret {@link ConfigValue} is always retrieved
-     * in an unlocked context. The flag allows the caller to avoid exposing the value, for instance, in a log message.
+     * If the configuration is a secret, either because it is a secret key, the value is decoded by a
+     * {@link SecretKeysHandler}, or the value expands an expression that references a secret. Secret keys are only
+     * accessible with {@link SecretKeys#doUnlocked(java.util.function.Supplier)}, so the {@link ConfigValue} of a
+     * secret key is always retrieved in an unlocked context. The flag allows the caller to avoid exposing the value,
+     * for instance, in a log message.
      *
-     * @return {@code true} if the configuration is a secret key, or {@code false} otherwise
+     * @return {@code true} if the configuration is a secret, or {@code false} otherwise
      */
     public boolean isSecret() {
         return secret;
