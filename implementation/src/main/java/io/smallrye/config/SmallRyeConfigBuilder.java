@@ -916,6 +916,18 @@ public class SmallRyeConfigBuilder implements ConfigBuilder {
     }
 
     /**
+     * Sets a reporter to receive the configuration names not used by any Config Mapping. The reporter also sets how
+     * the Config Mapping validation reports the names it does not accept, with {@link ConfigUnknownReporter#mode()}.
+     *
+     * @param reporter the {@link ConfigUnknownReporter}
+     * @return this {@link SmallRyeConfigBuilder}
+     */
+    public SmallRyeConfigBuilder withUnknownReporter(ConfigUnknownReporter reporter) {
+        mappingsBuilder.unknownReporter(reporter);
+        return this;
+    }
+
+    /**
      * Sets the {@link ConfigValidator} used to validate the config mapping instances when the configuration is built.
      * The validator replaces any previously set validator and has priority over a validator discovered with
      * {@link #addDiscoveredValidator()}.
@@ -1373,6 +1385,7 @@ public class SmallRyeConfigBuilder implements ConfigBuilder {
         private final Map<ConfigClass, Object> mappingsInstances = new IdentityHashMap<>();
         private final Map<ConfigClass, Object> mappingsTemplates = new HashMap<>();
         private final PropertyNamesMatcher<?> ignores = new PropertyNamesMatcher<>();
+        private ConfigUnknownReporter unknownReporter = ConfigUnknownReporter.EMPTY;
 
         /**
          * Registers a {@link ConfigClass} mapping. The config class is resolved again with the configured class
@@ -1468,6 +1481,17 @@ public class SmallRyeConfigBuilder implements ConfigBuilder {
         }
 
         /**
+         * Registers the {@link ConfigUnknownReporter} to receive the configuration names not used by any mapping.
+         *
+         * @param unknownReporter the reporter
+         * @see SmallRyeConfigBuilder#withUnknownReporter(ConfigUnknownReporter)
+         */
+        public void unknownReporter(ConfigUnknownReporter unknownReporter) {
+            Assert.checkNotNullParam("unknownReporter", unknownReporter);
+            this.unknownReporter = unknownReporter;
+        }
+
+        /**
          * Returns the registered {@link ConfigClass} mappings, including the config classes registered with a
          * template. The set is mutable and backs the builder, but a config class should be registered with
          * {@link #mapping(ConfigClass)}, so its defaults, secrets and ignored paths are registered as well.
@@ -1502,6 +1526,10 @@ public class SmallRyeConfigBuilder implements ConfigBuilder {
 
         PropertyNamesMatcher<?> getIgnores() {
             return ignores;
+        }
+
+        ConfigUnknownReporter getUnknownReporter() {
+            return unknownReporter;
         }
 
         boolean isEmpty() {
