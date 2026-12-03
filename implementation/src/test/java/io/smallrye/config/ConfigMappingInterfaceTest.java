@@ -2291,7 +2291,7 @@ class ConfigMappingInterfaceTest {
 
     @Test
     void mapKeyAmbiguous() {
-        SmallRyeConfigBuilder builder = new SmallRyeConfigBuilder()
+        SmallRyeConfig config = new SmallRyeConfigBuilder()
                 .withMapping(MapKeyQuotes.class)
                 .withSources(config(
                         "map.nested.quoted.value", "value",
@@ -2299,19 +2299,306 @@ class ConfigMappingInterfaceTest {
                         "map.nested.another.value", "value",
                         "map.nested.\"another\".another", "another",
                         "map.nested.\"one.two\".value", "value",
-                        "map.nested.\"one.two\".another", "another",
-                        "map.nested.one.two.unrelated", "unrelated"));
+                        "map.nested.\"one.two\".another", "another"))
+                .build();
 
-        assertThrows(ConfigValidationException.class, builder::build);
-        List<String> logs = logCapture.records().stream().map(LogRecord::getMessage).toList();
-        assertTrue(logs.stream().anyMatch(s -> s.equals(
-                "SRCFG01009: The Map path keys \"map.nested.\"quoted\"\" and \"map.nested.quoted\" are ambiguous. " +
-                        "These can cause issues in the mapping. Please, do not mix quoted and unquoted in the same Map key. " +
-                        "Using map.nested.\"quoted\".")));
-        assertTrue(logs.stream().anyMatch(s -> s.equals(
-                "SRCFG01009: The Map path keys \"map.nested.\"another\"\" and \"map.nested.another\" are ambiguous. " +
-                        "These can cause issues in the mapping. Please, do not mix quoted and unquoted in the same Map key. " +
-                        "Using map.nested.\"another\".")));
+        // the properties of both spellings of the key are merged
+        MapKeyQuotes mapping = config.getConfigMapping(MapKeyQuotes.class);
+        assertEquals("value", mapping.nested().get("quoted").value());
+        assertEquals("another", mapping.nested().get("quoted").another());
+        assertEquals("value", mapping.nested().get("another").value());
+        assertEquals("another", mapping.nested().get("another").another());
+        assertEquals("value", mapping.nested().get("one.two").value());
+        assertEquals("another", mapping.nested().get("one.two").another());
+        // no property is set with both spellings, so nothing is ambiguous
+        assertTrue(logCapture.records().stream().noneMatch(r -> r.getMessage().startsWith("SRCFG01009")));
+    }
+
+    @Test
+    void mapKeyAmbiguousSameProperty() {
+        SmallRyeConfig config = new SmallRyeConfigBuilder()
+                .withMapping(MapKeyQuotes.class)
+                .withSources(new PropertiesConfigSource(Map.of(
+                        "map.nested.\"quoted\".value", "quoted",
+                        "map.nested.\"quoted\".another", "another"), "quoted", 100))
+                .withSources(new PropertiesConfigSource(Map.of(
+                        "map.nested.quoted.value", "unquoted"), "unquoted", 200))
+                .build();
+
+        // the quoted key is used, even if the unquoted key has a higher ordinal
+        MapKeyQuotes mapping = config.getConfigMapping(MapKeyQuotes.class);
+        assertEquals("quoted", mapping.nested().get("quoted").value());
+        assertEquals("another", mapping.nested().get("quoted").another());
+
+        List<String> logs = logCapture.records().stream().map(LogRecord::getMessage)
+                .filter(s -> s.startsWith("SRCFG01009")).toList();
+        assertEquals(List.of(
+                "SRCFG01009: The Map path keys \"map.nested.\"quoted\".value\" and \"map.nested.quoted.value\" are ambiguous. "
+                        + "These can cause issues in the mapping. Please, do not mix quoted and unquoted in the same Map key. "
+                        + "Using map.nested.\"quoted\".value."),
+                logs);
+    }
+
+    @Test
+    void mapKeyAmbiguousSameOrdinal() {
+        SmallRyeConfig config = new SmallRyeConfigBuilder()
+                .withMapping(MapKeyQuotes.class)
+                .withSources(config(
+                        "map.nested.\"quoted\".value", "quoted",
+                        "map.nested.\"quoted\".another", "another",
+                        "map.nested.quoted.value", "unquoted"))
+                .build();
+
+        // the quoted key is used if the ordinals are the same
+        MapKeyQuotes mapping = config.getConfigMapping(MapKeyQuotes.class);
+        assertEquals("quoted", mapping.nested().get("quoted").value());
+        assertTrue(logCapture.records().stream().anyMatch(r -> r.getMessage().startsWith(
+                "SRCFG01009: The Map path keys \"map.nested.\"quoted\".value\" and \"map.nested.quoted.value\"")));
+    }
+
+    @Test
+    void mapKeyAmbiguousNested() {
+        SmallRyeConfig config = new SmallRyeConfigBuilder()
+                .withMapping(MapKeyMerge.class)
+                .withSources(config(
+                        "merge.groups.\"group\".name", "name",
+                        "merge.groups.group.props.one", "1",
+                        "merge.groups.group.props.two", "2",
+                        "merge.groups.group.list[0]", "zero",
+                        "merge.groups.group.list[1]", "one",
+                        "merge.groups.group.inner.value", "inner",
+                        "merge.groups.group.elements[0].value", "zero",
+                        "merge.groups.group.elements[1].value", "one",
+                        "merge.groups.group.nested.\"key\".value", "key"))
+                .build();
+
+        MapKeyMerge.Group group = config.getConfigMapping(MapKeyMerge.class).groups().get("group");
+        assertEquals("name", group.name());
+        assertEquals(Map.of("one", "1", "two", "2"), group.props());
+        assertEquals(List.of("zero", "one"), group.list());
+        assertTrue(group.inner().isPresent());
+        assertEquals("inner", group.inner().get().value());
+        assertEquals(2, group.elements().size());
+        assertEquals("zero", group.elements().get(0).value());
+        assertEquals("one", group.elements().get(1).value());
+        assertEquals("key", group.nested().get("key").value());
+        assertTrue(logCapture.records().stream().noneMatch(r -> r.getMessage().startsWith("SRCFG01009")));
+    }
+
+    @Test
+    void mapKeyAmbiguousProfile() {
+        SmallRyeConfig config = new SmallRyeConfigBuilder()
+                .addDefaultInterceptors()
+                .withProfile("prof")
+                .withMapping(MapKeyQuotes.class)
+                .withSources(config(
+                        "map.nested.\"quoted\".value", "quoted",
+                        "map.nested.\"quoted\".another", "another",
+                        "%prof.map.nested.quoted.value", "profile"))
+                .build();
+
+        // the quoted key is used, even if the unquoted key is set in the profile
+        MapKeyQuotes mapping = config.getConfigMapping(MapKeyQuotes.class);
+        assertEquals("quoted", mapping.nested().get("quoted").value());
+        assertEquals("another", mapping.nested().get("quoted").another());
+        assertTrue(logCapture.records().stream().anyMatch(r -> r.getMessage().startsWith(
+                "SRCFG01009: The Map path keys \"map.nested.\"quoted\".value\" and \"map.nested.quoted.value\"")));
+    }
+
+    @Test
+    void mapKeyAmbiguousNestedSplit() {
+        SmallRyeConfig config = new SmallRyeConfigBuilder()
+                .withMapping(MapKeyMerge.class)
+                .withSources(config(
+                        "merge.groups.\"group\".name", "name",
+                        "merge.groups.\"group\".props.one", "1",
+                        "merge.groups.group.props.two", "2",
+                        "merge.groups.group.list[0]", "zero",
+                        "merge.groups.\"group\".elements[0].value", "zero",
+                        "merge.groups.group.elements[1].value", "one"))
+                .build();
+
+        // maps and collections of groups set with both spellings of the key are merged
+        MapKeyMerge.Group group = config.getConfigMapping(MapKeyMerge.class).groups().get("group");
+        assertEquals(Map.of("one", "1", "two", "2"), group.props());
+        assertEquals(List.of("zero"), group.list());
+        assertEquals(2, group.elements().size());
+        assertEquals("zero", group.elements().get(0).value());
+        assertEquals("one", group.elements().get(1).value());
+        assertTrue(logCapture.records().stream().noneMatch(r -> r.getMessage().startsWith("SRCFG01009")));
+    }
+
+    @Test
+    void mapKeyAmbiguousNestedKeys() {
+        SmallRyeConfig config = new SmallRyeConfigBuilder()
+                .withMapping(MapKeyMerge.class)
+                .withSources(config(
+                        "merge.groups.\"group\".name", "name",
+                        "merge.groups.group.list[0]", "zero",
+                        "merge.groups.group.nested.\"key\".value", "key",
+                        "merge.groups.group.nested.key.other", "other"))
+                .build();
+
+        // both the key and the nested key are found quoted and unquoted
+        MapKeyMerge.Group group = config.getConfigMapping(MapKeyMerge.class).groups().get("group");
+        assertEquals("name", group.name());
+        assertEquals("key", group.nested().get("key").value());
+        assertEquals(Optional.of("other"), group.nested().get("key").other());
+        assertTrue(logCapture.records().stream().noneMatch(r -> r.getMessage().startsWith("SRCFG01009")));
+    }
+
+    @Test
+    void mapKeyAmbiguousNestedKeysCombinations() {
+        SmallRyeConfig config = new SmallRyeConfigBuilder()
+                .withMapping(MapKeyMerge.class)
+                .withSources(config(
+                        "merge.groups.\"one\".name", "one",
+                        "merge.groups.one.list[0]", "zero",
+                        "merge.groups.\"one\".nested.\"key\".value", "key",
+                        "merge.groups.\"one\".nested.key.other", "other",
+                        "merge.groups.two.name", "two",
+                        "merge.groups.\"two\".list[0]", "zero",
+                        "merge.groups.two.nested.\"key\".value", "key",
+                        "merge.groups.\"two\".nested.key.other", "other"))
+                .build();
+
+        // the nested key is found quoted and unquoted, under any spelling of the key
+        Map<String, MapKeyMerge.Group> groups = config.getConfigMapping(MapKeyMerge.class).groups();
+        assertEquals("one", groups.get("one").name());
+        assertEquals("key", groups.get("one").nested().get("key").value());
+        assertEquals(Optional.of("other"), groups.get("one").nested().get("key").other());
+        assertEquals("two", groups.get("two").name());
+        assertEquals("key", groups.get("two").nested().get("key").value());
+        assertEquals(Optional.of("other"), groups.get("two").nested().get("key").other());
+        assertTrue(logCapture.records().stream().noneMatch(r -> r.getMessage().startsWith("SRCFG01009")));
+    }
+
+    @Test
+    void mapKeyAmbiguousCollection() {
+        SmallRyeConfig config = new SmallRyeConfigBuilder()
+                .withMapping(MapKeyMerge.class)
+                .withSources(new PropertiesConfigSource(Map.of(
+                        "merge.groups.\"group\".name", "name",
+                        "merge.groups.\"group\".list[0]", "quoted"), "quoted", 100))
+                .withSources(new PropertiesConfigSource(Map.of(
+                        "merge.groups.group.list[0]", "zero",
+                        "merge.groups.group.list[1]", "one"), "unquoted", 200))
+                .build();
+
+        // a collection of values is a single value, so the one with the quoted key is used
+        MapKeyMerge.Group group = config.getConfigMapping(MapKeyMerge.class).groups().get("group");
+        assertEquals(List.of("quoted"), group.list());
+        List<String> logs = logCapture.records().stream().map(LogRecord::getMessage)
+                .filter(s -> s.startsWith("SRCFG01009")).toList();
+        assertEquals(1, logs.size());
+        assertTrue(logs.get(0).startsWith(
+                "SRCFG01009: The Map path keys \"merge.groups.\"group\".list\" and \"merge.groups.group.list\""));
+    }
+
+    @Test
+    void mapKeyAmbiguousOptionalAndMapCollections() {
+        SmallRyeConfig config = new SmallRyeConfigBuilder()
+                .withMapping(MapKeyMerge.class)
+                .withSources(config(
+                        "merge.groups.\"group\".name", "name",
+                        "merge.groups.group.list[0]", "zero",
+                        "merge.groups.group.optional-list[0]", "zero",
+                        "merge.groups.\"group\".lists.one[0]", "1",
+                        "merge.groups.group.lists.two[0]", "2",
+                        "merge.groups.group.optional-elements[0].value", "zero"))
+                .build();
+
+        MapKeyMerge.Group group = config.getConfigMapping(MapKeyMerge.class).groups().get("group");
+        assertEquals(Optional.of(List.of("zero")), group.optionalList());
+        assertEquals(Map.of("one", List.of("1"), "two", List.of("2")), group.lists());
+        assertTrue(group.optionalElements().isPresent());
+        assertEquals(1, group.optionalElements().get().size());
+        assertEquals("zero", group.optionalElements().get().get(0).value());
+        assertTrue(logCapture.records().stream().noneMatch(r -> r.getMessage().startsWith("SRCFG01009")));
+    }
+
+    @Test
+    void mapKeyAmbiguousEnv() {
+        SmallRyeConfig config = new SmallRyeConfigBuilder()
+                .withMapping(MapKeyQuotes.class)
+                .withSources(config("map.nested.\"quoted\".another", "another"))
+                .withSources(new EnvConfigSource(Map.of("MAP_NESTED_QUOTED_VALUE", "env"), 300))
+                .build();
+
+        MapKeyQuotes mapping = config.getConfigMapping(MapKeyQuotes.class);
+        assertEquals("env", mapping.nested().get("quoted").value());
+        assertEquals("another", mapping.nested().get("quoted").another());
+    }
+
+    @Test
+    void mapKeyAmbiguousEnvSameProperty() {
+        SmallRyeConfigBuilder builder = new SmallRyeConfigBuilder()
+                .withMapping(MapKeyQuotes.class)
+                .withSources(config(
+                        "map.nested.\"quoted\".value", "quoted",
+                        "map.nested.\"quoted\".another", "another"));
+
+        // the quoted key is used, even if the unquoted key is set in the environment
+        SmallRyeConfig config = builder
+                .withSources(new EnvConfigSource(Map.of("MAP_NESTED_QUOTED_VALUE", "env"), 300))
+                .build();
+        assertEquals("quoted", config.getConfigMapping(MapKeyQuotes.class).nested().get("quoted").value());
+
+        // the environment must also use the quoted key
+        config = builder
+                .withSources(new EnvConfigSource(Map.of("MAP_NESTED__QUOTED__VALUE", "env"), 300))
+                .build();
+        assertEquals("env", config.getConfigMapping(MapKeyQuotes.class).nested().get("quoted").value());
+    }
+
+    @Test
+    void mapKeyAmbiguousUnrelatedNested() {
+        SmallRyeConfig config = new SmallRyeConfigBuilder()
+                .withMapping(MapKeyQuotes.class)
+                .withMappingIgnore("map.**")
+                .withSources(new PropertiesConfigSource(Map.of(
+                        "map.nested.\"quoted\".value", "quoted",
+                        "map.nested.quoted.another", "another"), "quoted", 100))
+                .withSources(new PropertiesConfigSource(Map.of(
+                        "map.nested.quoted.value.unrelated", "unrelated"), "unquoted", 200))
+                .build();
+
+        // a property under the unquoted spelling of the value is not the value
+        MapKeyQuotes mapping = config.getConfigMapping(MapKeyQuotes.class);
+        assertEquals("quoted", mapping.nested().get("quoted").value());
+        assertEquals("another", mapping.nested().get("quoted").another());
+        assertTrue(logCapture.records().stream().noneMatch(r -> r.getMessage().startsWith("SRCFG01009")));
+    }
+
+    @ConfigMapping(prefix = "merge")
+    interface MapKeyMerge {
+        Map<String, Group> groups();
+
+        interface Group {
+            String name();
+
+            Map<String, String> props();
+
+            List<String> list();
+
+            Optional<Inner> inner();
+
+            List<Inner> elements();
+
+            Map<String, Inner> nested();
+
+            Optional<List<String>> optionalList();
+
+            Map<String, List<String>> lists();
+
+            Optional<List<Inner>> optionalElements();
+
+            interface Inner {
+                String value();
+
+                Optional<String> other();
+            }
+        }
     }
 
     @Test
