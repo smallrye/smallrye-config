@@ -608,27 +608,24 @@ maps to the `Map<String, List<Alias>> aliases()` member, where `localhost` is th
     `server.aliases.localhost.name` and `server.aliases."localhost".name` refer to the key `localhost`, so writing both
     makes the key ambiguous.
 
-    When `SmallRyeConfig` finds both forms, it resolves the entry with the quoted form and logs a warning:
+    When `SmallRyeConfig` finds both forms, the properties of the two forms are merged in the same entry, so 
+    `server.aliases."localhost".name` and `server.aliases.localhost.enabled` populate the same `Alias`. This also 
+    applies to nested groups, `Map`s and collections of groups.
+
+    If the same property is set with both forms, the quoted form is used, regardless of the source ordinal or the 
+    active profile, and a warning is logged:
 
     ```
-    SRCFG01009: The Map path keys "server.aliases."localhost"" and "server.aliases.localhost" are ambiguous. These can 
-    cause issues in the mapping. Please, do not mix quoted and unquoted in the same Map key. Using 
-    server.aliases."localhost".
+    SRCFG01009: The Map path keys "server.aliases."localhost".name" and "server.aliases.localhost.name" are ambiguous. 
+    These can cause issues in the mapping. Please, do not mix quoted and unquoted in the same Map key. Using 
+    server.aliases."localhost".name.
     ```
 
-    Because only the quoted form is used to look up the entry values, the property names written in the unquoted form 
-    are left unmapped, and the mapping fails validation:
+    A collection of values (`server.aliases.localhost.names[0]`) is a single property, so it is not merged by index 
+    between the two forms.
 
-    ```
-    SRCFG00050: server.aliases.localhost.name does not map to any root
-    ```
-
-    If the two forms also split the members of a nested group between them, the members that only exist in the 
-    unquoted form are not found at all, and the mapping additionally fails with:
-
-    ```
-    SRCFG00014: The config property server.aliases."localhost".name is required but it could not be found in any config source
-    ```
+    The two forms are not merged if the `Map` keys are provided by `@WithKeys`. A key provided by `@WithKeys` is only 
+    looked up in the unquoted form, unless the key requires quotes.
 
     Either form works on its own, so pick one and use it consistently for a given key across all sources.
 

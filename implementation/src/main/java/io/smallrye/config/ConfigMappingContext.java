@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntFunction;
@@ -42,17 +43,19 @@ import io.smallrye.config._private.ConfigMessages;
  */
 public final class ConfigMappingContext {
     private final SmallRyeConfig config;
+    private final List<String> sortedPropertyNames;
     private final Map<Class<?>, Map<String, Object>> mappings = new IdentityHashMap<>();
     private final Map<Class<?>, Converter<?>> converterInstances = new IdentityHashMap<>();
 
-    private NamingStrategy namingStrategy = NamingStrategy.KEBAB_CASE;
-    private BeanStyleGetters beanStyleGetters = BeanStyleGetters.DISABLED;
-    private boolean resolvedNonDefault;
-
     private final StringBuilder nameBuilder = new StringBuilder();
+    private final Map<String, String> nameAliases = new HashMap<>();
+    private final Map<String, Set<String>> pathAliases = new HashMap<>();
     private final Set<String> usedProperties = new HashSet<>();
     private final List<Problem> problems = new ArrayList<>();
-    private final List<String> sortedPropertyNames;
+
+    private NamingStrategy namingStrategy = NamingStrategy.KEBAB_CASE;
+    private BeanStyleGetters beanStyleGetters = BeanStyleGetters.DISABLED;
+    private boolean resolvedNonDefault = false;
 
     public ConfigMappingContext(
             final SmallRyeConfig config,
@@ -307,6 +310,15 @@ public final class ConfigMappingContext {
         return false;
     }
 
+    private String resolveName(final String propertyName) {
+        return nameAliases.getOrDefault(propertyName, propertyName);
+    }
+
+    private Set<String> resolvePaths(final String path) {
+        Set<String> paths = pathAliases.get(path);
+        return paths != null ? paths : Set.of(path);
+    }
+
     @SuppressWarnings("unchecked")
     public class ObjectCreator<T> {
         private T root;
@@ -433,35 +445,45 @@ public final class ConfigMappingContext {
                         }
                         // no keys provider, or the provider supplied no keys, so discover them from the property names
                         if (mapKeyProperties.isEmpty()) {
-                            for (String propertyName : config.getPropertyNames()) {
-                                if (propertyName.length() > path.length() + 1 // only consider properties bigger than the map path
-                                        && (path.isEmpty() || propertyName.charAt(path.length()) == '.') // next char must be a dot (for the key)
-                                        && propertyName.startsWith(path)) { // the property must start with the map path
+                            // the map may be under a path with aliases
+                            for (String mapPath : resolvePaths(path)) {
+                                // the names under the map path are contiguous in the sorted names
+                                int idx = Collections.binarySearch(sortedPropertyNames, mapPath);
+                                for (int i = idx >= 0 ? idx : -(idx + 1); i < sortedPropertyNames.size(); i++) {
+                                    String propertyName = sortedPropertyNames.get(i);
+                                    if (!propertyName.startsWith(mapPath)) {
+                                        break;
+                                    }
+                                    if (propertyName.length() > mapPath.length() + 1 // only consider properties bigger than the map path
+                                            && (mapPath.isEmpty() || propertyName.charAt(mapPath.length()) == '.')) { // next char must be a dot (for the key)
 
-                                    // start at the map root path
-                                    NameIterator mapProperty = !path.isEmpty()
-                                            ? new NameIterator(propertyName, path.length())
-                                            : new NameIterator(propertyName);
-                                    // raw map key used to build the full map path
-                                    String mapKey = unindexed(
-                                            propertyName.substring(mapProperty.getPosition() + 1, mapProperty.getNextEnd()));
-                                    // group all property names under the same raw map key
-                                    mapKeyProperties.computeIfAbsent(mapKey, key -> new ArrayList<>()).add(propertyName);
+                                        // start at the map root path
+                                        NameIterator mapProperty = !mapPath.isEmpty()
+                                                ? new NameIterator(propertyName, mapPath.length())
+                                                : new NameIterator(propertyName);
+                                        // raw map key used to build the full map path
+                                        String mapKey = unindexed(
+                                                propertyName.substring(mapProperty.getPosition() + 1,
+                                                        mapProperty.getNextEnd()));
+                                        // group all property names under the same raw map key
+                                        mapKeyProperties.computeIfAbsent(mapKey, key -> new ArrayList<>()).add(propertyName);
+                                    }
                                 }
                             }
                         }
 
                         // deduplicate map keys. single segment keys quoted or unquoted are the same key
                         Set<String> mapKeys = new HashSet<>(mapKeyProperties.size());
-                        Map<String, String> mapAmbiguousKeys = new HashMap<>();
                         for (String mapKey : mapKeyProperties.keySet()) {
                             String unquotedKey = unquoted(mapKey);
                             String quotedKey = "\"" + unquotedKey + "\"";
-                            // if we find both the quoted and unquoted map key, prefer the quoted and signal it
+                            // if we find both the quoted and unquoted map key, prefer the quoted and look up the
+                            // properties that are only set with the unquoted key
                             if (mapKeys.contains(unquotedKey) || mapKeys.contains(quotedKey)) {
                                 mapKeys.remove(unquotedKey);
                                 mapKeys.add(quotedKey);
-                                mapAmbiguousKeys.put(quotedKey, unquotedKey);
+                                addAliases(path, quotedKey, unquotedKey, mapKeyProperties.get(quotedKey),
+                                        mapKeyProperties.get(unquotedKey));
                                 // merge the property list of the losing key into the winner
                                 mapKeyProperties.get(quotedKey).addAll(mapKeyProperties.get(unquotedKey));
                             } else {
@@ -498,12 +520,6 @@ public final class ConfigMappingContext {
                                     String pathMapKey = path.isEmpty() ? mapKey : mapKey.isEmpty() ? path : path + "." + mapKey;
                                     V value = (V) get.apply(pathMapKey);
                                     if (value != null) {
-                                        if (mapAmbiguousKeys.containsKey(mapKey)) {
-                                            // pathMapKey is the quoted key, which is the one we use
-                                            String unquotedPath = path.isEmpty() ? mapAmbiguousKeys.get(mapKey)
-                                                    : path + "." + mapAmbiguousKeys.get(mapKey);
-                                            ConfigLogging.log.mappingMapKeysAmbiguous(pathMapKey, unquotedPath);
-                                        }
                                         map.put(keyConverter.convert(unquoted(mapKey)), value);
                                     }
                                 }
@@ -525,7 +541,7 @@ public final class ConfigMappingContext {
                     @Override
                     public Object apply(final String path) {
                         // This is ordered, so it shouldn't require a set by index
-                        List<Integer> indexes = config.getIndexedPropertiesIndexes(path);
+                        List<Integer> indexes = getIndexes(path);
                         Collection<V> collection = collectionFactory.apply(indexes.size());
                         for (Integer index : indexes) {
                             nestedCreators.add(new Consumer<Function<String, Object>>() {
@@ -552,7 +568,7 @@ public final class ConfigMappingContext {
                     @Override
                     public Object apply(final String path) {
                         // This is ordered, so it shouldn't require a set by index
-                        List<Integer> indexes = config.getIndexedPropertiesIndexes(path);
+                        List<Integer> indexes = getIndexes(path);
                         Collection<V> collection = collectionFactory.apply(0);
                         for (Integer index : indexes) {
                             nestedCreators.add(new Consumer<Function<String, Object>>() {
@@ -646,6 +662,7 @@ public final class ConfigMappingContext {
             return convertValue(context, propertyName, converter);
         }
 
+        @SuppressWarnings("unused")
         public static String stringValue(
                 final ConfigMappingContext context,
                 final boolean applyNamingStrategy,
@@ -653,6 +670,7 @@ public final class ConfigMappingContext {
             return value(context, applyNamingStrategy, propertyName, String.class, null);
         }
 
+        @SuppressWarnings("unused")
         public static Integer integerValue(
                 final ConfigMappingContext context,
                 final boolean applyNamingStrategy,
@@ -660,6 +678,7 @@ public final class ConfigMappingContext {
             return value(context, applyNamingStrategy, propertyName, Integer.class, null);
         }
 
+        @SuppressWarnings("unused")
         public static int intValue(
                 final ConfigMappingContext context,
                 final boolean applyNamingStrategy,
@@ -667,6 +686,7 @@ public final class ConfigMappingContext {
             return value(context, applyNamingStrategy, propertyName, int.class, null);
         }
 
+        @SuppressWarnings("unused")
         public static Boolean booleanValue(
                 final ConfigMappingContext context,
                 final boolean applyNamingStrategy,
@@ -674,6 +694,7 @@ public final class ConfigMappingContext {
             return value(context, applyNamingStrategy, propertyName, Boolean.class, null);
         }
 
+        @SuppressWarnings("unused")
         public static boolean boolValue(
                 final ConfigMappingContext context,
                 final boolean applyNamingStrategy,
@@ -697,8 +718,9 @@ public final class ConfigMappingContext {
                 final ConfigMappingContext context,
                 final String propertyName,
                 final Converter<V> valueConverter) {
-            context.usedProperties.add(propertyName);
-            ConfigValue configValue = context.config.getConfigValue(propertyName);
+            String lookupName = context.resolveName(propertyName);
+            context.usedProperties.add(lookupName);
+            ConfigValue configValue = context.config.getConfigValue(lookupName);
             if (configValue.getValue() != null && !configValue.isDefault()) {
                 context.resolvedNonDefault = true;
             }
@@ -735,6 +757,7 @@ public final class ConfigMappingContext {
             return convertOptionalValue(context, propertyName, converter);
         }
 
+        @SuppressWarnings("unused")
         public static Optional<String> optionalStringValue(
                 final ConfigMappingContext context,
                 final boolean applyNamingStrategy,
@@ -758,8 +781,9 @@ public final class ConfigMappingContext {
                 final ConfigMappingContext context,
                 final String propertyName,
                 final Converter<V> valueConverter) {
-            context.usedProperties.add(propertyName);
-            ConfigValue configValue = context.config.getConfigValue(propertyName);
+            String lookupName = context.resolveName(propertyName);
+            context.usedProperties.add(lookupName);
+            ConfigValue configValue = context.config.getConfigValue(lookupName);
             if (configValue.getValue() != null && !configValue.isDefault()) {
                 context.resolvedNonDefault = true;
             }
@@ -809,9 +833,11 @@ public final class ConfigMappingContext {
 
         private static <V, C extends Collection<V>> C convertValues(
                 final ConfigMappingContext context,
-                final String propertyName,
+                final String name,
                 final Converter<V> itemConverter,
                 final Class<C> collectionRawType) {
+            // the collection may be set with an alias
+            String propertyName = context.resolveName(name);
             context.usedProperties.add(propertyName);
             context.usedProperties.addAll(context.config.getIndexedProperties(propertyName));
             IntFunction<C> collectionFactory = (IntFunction<C>) createCollectionFactory(collectionRawType);
@@ -835,6 +861,7 @@ public final class ConfigMappingContext {
             return this;
         }
 
+        @SuppressWarnings("unused")
         public static <V, C extends Collection<V>> Optional<C> optionalValues(
                 final ConfigMappingContext context,
                 final boolean applyNamingStrategy,
@@ -862,9 +889,11 @@ public final class ConfigMappingContext {
 
         public static <V, C extends Collection<V>> Optional<C> convertOptionalValues(
                 final ConfigMappingContext context,
-                final String propertyName,
+                final String name,
                 final Converter<V> itemConverter,
                 final Class<C> collectionRawType) {
+            // the collection may be set with an alias
+            String propertyName = context.resolveName(name);
             context.usedProperties.add(propertyName);
             context.usedProperties.addAll(context.config.getIndexedProperties(propertyName));
             IntFunction<C> collectionFactory = (IntFunction<C>) createCollectionFactory(collectionRawType);
@@ -939,7 +968,11 @@ public final class ConfigMappingContext {
                 }
             }
             if (mapKeys.isEmpty()) {
-                mapKeys = context.config.getMapKeys(propertyName);
+                mapKeys = getMapKeys(context, propertyName, context.config::getMapKeys);
+            }
+            // the keys may be set with an alias
+            if (!context.nameAliases.isEmpty()) {
+                mapKeys.replaceAll((key, mapKey) -> context.resolveName(mapKey));
             }
 
             IntFunction<Map<K, V>> mapFactory;
@@ -1002,6 +1035,7 @@ public final class ConfigMappingContext {
             return convertValues(context, propertyName, keyConverter, valueConverter, collectionRawType, keys, defaultValue);
         }
 
+        @SuppressWarnings("unused")
         public static <K, V, C extends Collection<Secret<V>>> Map<K, C> secretValues(
                 final ConfigMappingContext context,
                 final boolean applyNamingStrategy,
@@ -1035,7 +1069,11 @@ public final class ConfigMappingContext {
                 }
             }
             if (mapKeys.isEmpty()) {
-                mapKeys = context.config.getMapIndexedKeys(propertyName);
+                mapKeys = getMapKeys(context, propertyName, context.config::getMapIndexedKeys);
+            }
+            // the keys may be set with an alias
+            if (!context.nameAliases.isEmpty()) {
+                mapKeys.replaceAll((key, mapKey) -> context.resolveName(mapKey));
             }
 
             IntFunction<C> collectionFactory = (IntFunction<C>) createCollectionFactory(collectionRawType);
@@ -1061,7 +1099,9 @@ public final class ConfigMappingContext {
             context.usedProperties.add(propertyName);
             context.usedProperties.addAll(mapKeys.values());
             // map keys can be indexed or unindexed, so we need to find which ones exist to mark them as used
-            context.usedProperties.addAll(context.config.getMapKeys(propertyName).values());
+            for (String mapKey : mapKeys.values()) {
+                context.usedProperties.addAll(context.config.getIndexedProperties(mapKey));
+            }
             return context.config.getMapIndexedValues(mapKeys, keyConverter, valueConverter, mapFactory, collectionFactory);
         }
 
@@ -1101,6 +1141,16 @@ public final class ConfigMappingContext {
          * @return <code>true</code> if a runtime config name exits in the mapping names or <code>false</code> otherwise
          */
         private <G> boolean createRequired(final Class<G> groupType, final String path) {
+            // the group may be under a path with aliases, which are the same group
+            for (String alias : resolvePaths(path)) {
+                if (createRequiredInPath(groupType, alias)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private <G> boolean createRequiredInPath(final Class<G> groupType, final String path) {
             int idx = Collections.binarySearch(sortedPropertyNames, path);
             int startIdx = idx >= 0 ? idx : -(idx + 1);
             if (startIdx >= sortedPropertyNames.size() || !sortedPropertyNames.get(startIdx).startsWith(path)) {
@@ -1145,6 +1195,85 @@ public final class ConfigMappingContext {
                 throw ConfigMessages.msg.propertyNotSet(name);
             }
             return value;
+        }
+
+        private static Map<String, String> getMapKeys(
+                final ConfigMappingContext context,
+                final String path,
+                final Function<String, Map<String, String>> keys) {
+
+            Set<String> paths = context.pathAliases.get(path);
+            if (paths == null) {
+                return keys.apply(path);
+            }
+            Map<String, String> mapKeys = new HashMap<>();
+            for (String name : paths) {
+                for (Map.Entry<String, String> mapKey : keys.apply(name).entrySet()) {
+                    mapKeys.putIfAbsent(mapKey.getKey(), path + mapKey.getValue().substring(name.length()));
+                }
+            }
+            return mapKeys;
+        }
+
+        private List<Integer> getIndexes(final String path) {
+            Set<String> paths = pathAliases.get(path);
+            if (paths == null) {
+                return config.getIndexedPropertiesIndexes(path);
+            }
+            Set<Integer> indexes = new TreeSet<>();
+            for (String name : paths) {
+                indexes.addAll(config.getIndexedPropertiesIndexes(name));
+            }
+            return List.copyOf(indexes);
+        }
+
+        private void addAliases(
+                final String path,
+                final String quotedKey,
+                final String unquotedKey,
+                final Collection<String> quotedNames,
+                final Collection<String> unquotedNames) {
+
+            String quotedPath = path.isEmpty() ? quotedKey : path + "." + quotedKey;
+            // the names set with the quoted key. a collection of values is a single property
+            Set<String> quoted = new HashSet<>();
+            for (String name : quotedNames) {
+                quoted.add(unindexed(name));
+            }
+            // the map may be under a path with aliases
+            for (String mapPath : resolvePaths(path)) {
+                String unquotedPath = mapPath.isEmpty() ? unquotedKey : mapPath + "." + unquotedKey;
+                for (String name : unquotedNames) {
+                    if (!isPropertyInRoot(name, unquotedPath)) {
+                        continue;
+                    }
+                    // the paths to the name. a dot in a quoted segment adds a path that is never looked up
+                    for (int end = unquotedPath.length(); end < name.length(); end++) {
+                        char c = name.charAt(end);
+                        if (c == '.' || c == '[') {
+                            pathAliases
+                                    .computeIfAbsent(quotedPath + name.substring(unquotedPath.length(), end),
+                                            key -> new HashSet<>(Set.of(key)))
+                                    .add(name.substring(0, end));
+                        }
+                    }
+                    String alias = unindexed(name);
+                    if (alias.length() < unquotedPath.length()) {
+                        continue;
+                    }
+                    // the name is the alias if not set with the quoted key, or with another alias
+                    String propertyName = quotedPath + alias.substring(unquotedPath.length());
+                    String current = quoted.contains(propertyName) ? propertyName
+                            : nameAliases.putIfAbsent(propertyName, alias);
+                    if (current != null && !current.equals(alias)) {
+                        // the discarded property is consumed, even if it is not used
+                        if (usedProperties.add(alias)) {
+                            ConfigLogging.log.mappingMapKeysAmbiguous(current, alias);
+                        }
+                        usedProperties.add(name);
+                    }
+                }
+            }
         }
 
         private static String quoted(final String key) {
