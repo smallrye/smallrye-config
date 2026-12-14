@@ -137,6 +137,26 @@ class YamlLocationConfigSourceFactoryTest {
         assertEquals("location", factory.url);
     }
 
+    @Test
+    void locationsAsYamlList(@TempDir Path tempDir) throws Exception {
+        Path extraA = Files.writeString(tempDir.resolve("extra-a.yml"), "greeting:\n  a: from extra-a\n");
+        Path extraB = Files.writeString(tempDir.resolve("extra-b.yml"), "greeting:\n  b: from extra-b\n");
+
+        SmallRyeConfig config = new SmallRyeConfigBuilder()
+                .addDiscoveredSources()
+                .addDefaultInterceptors()
+                .withSources(new YamlConfigSource("application.yaml",
+                        "smallrye:\n" +
+                                "  config:\n" +
+                                "    locations:\n" +
+                                "      - " + extraA.toUri() + "\n" +
+                                "      - " + extraB.toUri() + "\n"))
+                .build();
+
+        assertEquals("from extra-a", config.getConfigValue("greeting.a").getValue());
+        assertEquals("from extra-b", config.getConfigValue("greeting.b").getValue());
+    }
+
     static class ContextValueConfigSourceFactory implements ConfigSourceFactory {
         String url;
 

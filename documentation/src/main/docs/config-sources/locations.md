@@ -5,7 +5,9 @@ Additionally, to the default config locations specified by the
 scan additional locations for configuration properties files.
 
 The `smallrye.config.locations` configuration property accepts multiple locations separated by a comma `,` and each 
-ust represent a valid `URI`. The supported `URI` schemes are:
+must represent a valid `URI`. The locations may also be set with indexed properties, like 
+`smallrye.config.locations[0]`, `smallrye.config.locations[1]` (or a YAML list). Indexes must start at `0` and must not 
+have gaps: the lookup stops at the first missing index. The supported `URI` schemes are:
 
 - file or directory (`file:`)
 - classpath resource
@@ -15,8 +17,9 @@ ust represent a valid `URI`. The supported `URI` schemes are:
 Each `URI` scheme loads all discovered resources in a `ConfigSource`. All loaded sources use the same ordinal of the 
 source that found the `smallrye.config.locations` configuration property. For instance, if `smallrye.config.locations` 
 is set as a system property, then all loaded sources have their ordinals set to `400` (system properties use `400` as
-their ordinal). The ordinal may be overridden directly in the resource by setting the `config_ordinal` property. 
-Sources are sorted first by their ordinal, then by location order, and finally by loading order.
+their ordinal). With indexed properties, the highest ordinal of the sources that set the locations is used. The 
+ordinal may be overridden directly in the resource by setting the `config_ordinal` property. Sources are sorted first 
+by their ordinal, then by location order, and finally by loading order.
 
 If a profile is active, and the `URI` represents a single resource (for instance a file), then resources that match 
 the active profile are also loaded. The profile resource name must follow the pattern: `{location}-{profile}`. A 
