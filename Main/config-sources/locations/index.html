@@ -1514,7 +1514,9 @@
 <a href="https://github.com/eclipse/microprofile-config/">MicroProfile Config</a> specification, SmallRye Config provides a way to
 scan additional locations for configuration properties files.</p>
 <p>The <code>smallrye.config.locations</code> configuration property accepts multiple locations separated by a comma <code>,</code> and each 
-ust represent a valid <code>URI</code>. The supported <code>URI</code> schemes are:</p>
+must represent a valid <code>URI</code>. The locations may also be set with indexed properties, like 
+<code>smallrye.config.locations[0]</code>, <code>smallrye.config.locations[1]</code> (or a YAML list). Indexes must start at <code>0</code> and must not 
+have gaps: the lookup stops at the first missing index. The supported <code>URI</code> schemes are:</p>
 <ul>
 <li>file or directory (<code>file:</code>)</li>
 <li>classpath resource</li>
@@ -1524,8 +1526,9 @@ ust represent a valid <code>URI</code>. The supported <code>URI</code> schemes a
 <p>Each <code>URI</code> scheme loads all discovered resources in a <code>ConfigSource</code>. All loaded sources use the same ordinal of the 
 source that found the <code>smallrye.config.locations</code> configuration property. For instance, if <code>smallrye.config.locations</code> 
 is set as a system property, then all loaded sources have their ordinals set to <code>400</code> (system properties use <code>400</code> as
-their ordinal). The ordinal may be overridden directly in the resource by setting the <code>config_ordinal</code> property. 
-Sources are sorted first by their ordinal, then by location order, and finally by loading order.</p>
+their ordinal). With indexed properties, the highest ordinal of the sources that set the locations is used. The 
+ordinal may be overridden directly in the resource by setting the <code>config_ordinal</code> property. Sources are sorted first 
+by their ordinal, then by location order, and finally by loading order.</p>
 <p>If a profile is active, and the <code>URI</code> represents a single resource (for instance a file), then resources that match 
 the active profile are also loaded. The profile resource name must follow the pattern: <code>{location}-{profile}</code>. A 
 profile resource is only loaded if the unprofiled resource is also available in the same location. This is to keep a 
