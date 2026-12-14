@@ -47,6 +47,7 @@ import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
+import java.util.function.Function;
 import java.util.function.IntFunction;
 import java.util.function.Supplier;
 
@@ -87,7 +88,9 @@ public class SmallRyeConfig implements Config, Serializable {
     public static final String SMALLRYE_CONFIG_PROFILE_PARENT = "smallrye.config.profile.parent";
     /**
      * Configuration name to set additional config locations to be loaded with the Config. The configuration supports
-     * multiple locations separated by a comma and each must represent a valid {@code java.net.URI}.
+     * multiple locations separated by a comma, or as indexed names (<code>smallrye.config.locations[0]</code>,
+     * <code>smallrye.config.locations[1]</code>, ...) starting at <code>0</code> without gaps, and each must represent
+     * a valid {@code java.net.URI}.
      */
     public static final String SMALLRYE_CONFIG_LOCATIONS = "smallrye.config.locations";
     /**
@@ -382,6 +385,10 @@ public class SmallRyeConfig implements Config, Serializable {
 
     @Override
     public <T> T convertValue(ConfigValue configValue, Converter<T> converter) {
+        return convert(configValue, converter);
+    }
+
+    private static <T> T convert(ConfigValue configValue, Converter<T> converter) {
         if (configValue.hasProblems()) {
             if (Converters.isOptionalConverter(converter)) {
                 configValue = configValue.noProblems();
@@ -490,29 +497,44 @@ public class SmallRyeConfig implements Config, Serializable {
     @Override
     public <T, C extends Collection<T>> Optional<C> getOptionalValues(final String name, final Converter<T> converter,
             final IntFunction<C> collectionFactory) {
-        List<String> indexedProperties = getIndexedProperties(name);
+        return getOptionalValues(this::getConfigValue, getIndexedProperties(name), name, converter, collectionFactory);
+    }
+
+    /**
+     * The implementation of {@link #getOptionalValues(String, Converter, IntFunction)} over a lookup function and the
+     * indexed names of <code>name</code>, so it can also be used while the {@link ConfigSources} are being built.
+     *
+     * @param lookup the function to look up a {@link ConfigValue}, which must not return <code>null</code>
+     */
+    private static <T, C extends Collection<T>> Optional<C> getOptionalValues(
+            final Function<String, ConfigValue> lookup,
+            final List<String> indexedProperties,
+            final String name,
+            final Converter<T> converter,
+            final IntFunction<C> collectionFactory) {
         if (indexedProperties.isEmpty()) {
             // Try legacy / MP comma separated values
-            return getOptionalValue(name, newCollectionConverter(converter, collectionFactory));
+            return convert(lookup.apply(name),
+                    newOptionalConverter(newCollectionConverter(converter, collectionFactory)));
         }
 
         // Check ordinality of indexed
         int indexedOrdinality = Integer.MIN_VALUE;
         C collection = collectionFactory.apply(indexedProperties.size());
         for (String indexedProperty : indexedProperties) {
-            ConfigValue indexed = getConfigValue(indexedProperty);
+            ConfigValue indexed = lookup.apply(indexedProperty);
             if (indexed.getValue() != null && indexed.getConfigSourceOrdinal() >= indexedOrdinality) {
                 indexedOrdinality = indexed.getConfigSourceOrdinal();
             }
-            convertValue(indexed, newOptionalConverter(converter)).ifPresent(collection::add);
+            convert(indexed, newOptionalConverter(converter)).ifPresent(collection::add);
         }
 
         // Use indexed if comma separated empty or higher in ordinality
-        ConfigValue commaSeparated = getConfigValue(name);
+        ConfigValue commaSeparated = lookup.apply(name);
         if (commaSeparated.getValue() == null || indexedOrdinality >= commaSeparated.getConfigSourceOrdinal()) {
             return collection.isEmpty() ? Optional.empty() : Optional.of(collection);
         } else {
-            return getOptionalValue(name, newCollectionConverter(converter, collectionFactory));
+            return convert(commaSeparated, newOptionalConverter(newCollectionConverter(converter, collectionFactory)));
         }
     }
 
@@ -895,20 +917,32 @@ public class SmallRyeConfig implements Config, Serializable {
             }
 
             // Rebuild the chain with the profiles sources, so profiles values are also available in factories
-            ConfigSourceContext profileContext = buildContext(mapSources(sources, profileSources), negativeInterceptors,
-                    positiveInterceptors, profiles);
+            SmallRyeConfigSourceContext profileContext = buildContext(mapSources(sources, profileSources),
+                    negativeInterceptors, positiveInterceptors, profiles);
 
             // Init the sources coming from smallrye.config.locations
-            List<ConfigSource> locationSources = new ArrayList<>();
-            for (ConfigurableConfigSource locationSource : configurableSources) {
-                if (locationSource.getFactory() instanceof AbstractLocationConfigSourceFactory) {
-                    locationSources.addAll(locationSource.getConfigSources(profileContext));
+            List<ConfigurableConfigSource> locationFactories = new ArrayList<>();
+            for (ConfigurableConfigSource configurableSource : configurableSources) {
+                if (configurableSource.getFactory() instanceof AbstractLocationConfigSourceFactory) {
+                    locationFactories.add(configurableSource);
                 }
             }
+            List<ConfigSource> locationSources = new ArrayList<>();
+            if (!locationFactories.isEmpty()) {
+                // Resolve smallrye.config.locations once, and serve it to the factories with the profile context
+                ConfigValue locations = getLocations(profileContext);
+                ConfigSourceContext locationsContext = new SmallRyeConfigSourceContext(
+                        profileContext.context, profiles, profileContext.getConfigSources()) {
+                    @Override
+                    public ConfigValue getValue(final String name) {
+                        return SMALLRYE_CONFIG_LOCATIONS.equals(name) ? locations : super.getValue(name);
+                    }
+                };
+                for (ConfigurableConfigSource locationFactory : locationFactories) {
+                    locationSources.addAll(locationFactory.getConfigSources(locationsContext));
+                }
 
-            if (locationSources.isEmpty() && builder.isAddDiscoveredSources()) {
-                ConfigValue locations = profileContext.getValue(SMALLRYE_CONFIG_LOCATIONS);
-                if (locations != null && locations.getValue() != null) {
+                if (locationSources.isEmpty() && builder.isAddDiscoveredSources() && locations.getValue() != null) {
                     ConfigLogging.log.configLocationsNotFound(SMALLRYE_CONFIG_LOCATIONS, locations.getValue());
                 }
             }
@@ -933,7 +967,58 @@ public class SmallRyeConfig implements Config, Serializable {
             return mapSources(sources, profileSources, lateSources);
         }
 
-        private static ConfigSourceContext buildContext(
+        /**
+         * Resolves {@link SmallRyeConfig#SMALLRYE_CONFIG_LOCATIONS} as a single comma separated {@link ConfigValue}, so
+         * {@link AbstractLocationConfigSourceFactory} can read it. Indexed values are looked up from <code>[0]</code>
+         * until an index is missing, and are chosen over the comma separated value with the same rules as
+         * {@link SmallRyeConfig#getOptionalValues(String, Class)}.
+         */
+        private static ConfigValue getLocations(final SmallRyeConfigSourceContext context) {
+            List<String> indexedNames = new ArrayList<>();
+            List<ConfigValue> indexedValues = new ArrayList<>();
+            for (int i = 0;; i++) {
+                String indexedName = SMALLRYE_CONFIG_LOCATIONS + "[" + i + "]";
+                ConfigValue indexed = context.getValue(indexedName);
+                if (indexed.getValue() == null) {
+                    break;
+                }
+                indexedNames.add(indexedName);
+                indexedValues.add(indexed);
+            }
+            if (indexedNames.isEmpty()) {
+                return context.getValue(SMALLRYE_CONFIG_LOCATIONS);
+            }
+
+            Optional<List<String>> locations = SmallRyeConfig.getOptionalValues(context::getValue, indexedNames,
+                    SMALLRYE_CONFIG_LOCATIONS, Converters.STRING_CONVERTER, ArrayList::new);
+            if (locations.isEmpty()) {
+                return ConfigValue.builder().withName(SMALLRYE_CONFIG_LOCATIONS).build();
+            }
+
+            ConfigValue source = context.getValue(SMALLRYE_CONFIG_LOCATIONS);
+            for (ConfigValue indexed : indexedValues) {
+                if (source.getValue() == null || indexed.getConfigSourceOrdinal() > source.getConfigSourceOrdinal()) {
+                    source = indexed;
+                }
+            }
+
+            StringBuilder value = new StringBuilder();
+            for (String location : locations.get()) {
+                if (!value.isEmpty()) {
+                    value.append(',');
+                }
+                for (int i = 0; i < location.length(); i++) {
+                    char c = location.charAt(i);
+                    if (c == ',' || c == '\\') {
+                        value.append('\\');
+                    }
+                    value.append(c);
+                }
+            }
+            return source.withName(SMALLRYE_CONFIG_LOCATIONS).withValue(value.toString());
+        }
+
+        private static SmallRyeConfigSourceContext buildContext(
                 final List<ConfigSourceWithPriority> sources,
                 final List<ConfigSourceInterceptor> negativeInterceptors,
                 final List<ConfigSourceInterceptor> positiveInterceptors,

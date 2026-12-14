@@ -20,6 +20,7 @@ import java.net.URL;
 import java.net.URLConnection;
 import java.net.URLStreamHandler;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Collections;
@@ -290,6 +291,125 @@ class PropertiesLocationConfigSourceFactoryTest {
                 .withDefaultValue(SMALLRYE_CONFIG_LOCATIONS, tempDir.resolve("config.properties").toUri().toString());
 
         assertThrows(IllegalArgumentException.class, builder::build);
+    }
+
+    @Test
+    void indexedLocations(@TempDir Path tempDir) throws Exception {
+        Properties extraA = new Properties();
+        extraA.setProperty("greeting.a", "from extra-a");
+        try (FileOutputStream out = new FileOutputStream(tempDir.resolve("extra-a.properties").toFile())) {
+            extraA.store(out, null);
+        }
+
+        Properties extraB = new Properties();
+        extraB.setProperty("greeting.b", "from extra-b");
+        try (FileOutputStream out = new FileOutputStream(tempDir.resolve("extra-b.properties").toFile())) {
+            extraB.store(out, null);
+        }
+
+        SmallRyeConfig config = new SmallRyeConfigBuilder()
+                .addDiscoveredSources()
+                .addDefaultInterceptors()
+                .withSources(config(
+                        SMALLRYE_CONFIG_LOCATIONS + "[0]", tempDir.resolve("extra-a.properties").toUri().toString(),
+                        SMALLRYE_CONFIG_LOCATIONS + "[1]", tempDir.resolve("extra-b.properties").toUri().toString()))
+                .build();
+
+        assertEquals("from extra-a", config.getConfigValue("greeting.a").getValue());
+        assertEquals("from extra-b", config.getConfigValue("greeting.b").getValue());
+    }
+
+    @Test
+    void indexedLocationWithComma(@TempDir Path tempDir) throws Exception {
+        Path dir = Files.createDirectory(tempDir.resolve("with,comma"));
+        Path extraA = writeProperties(dir.resolve("extra-a.properties"), "greeting.a", "from extra-a");
+        Path extraB = writeProperties(tempDir.resolve("extra-b.properties"), "greeting.b", "from extra-b");
+
+        SmallRyeConfig config = new SmallRyeConfigBuilder()
+                .addDiscoveredSources()
+                .addDefaultInterceptors()
+                .withSources(config(
+                        SMALLRYE_CONFIG_LOCATIONS + "[0]", extraA.toUri().toString(),
+                        SMALLRYE_CONFIG_LOCATIONS + "[1]", extraB.toUri().toString()))
+                .build();
+
+        assertEquals("from extra-a", config.getConfigValue("greeting.a").getValue());
+        assertEquals("from extra-b", config.getConfigValue("greeting.b").getValue());
+    }
+
+    @Test
+    void commaSeparatedLocationsInHigherOrdinalOverrideIndexed(@TempDir Path tempDir) throws Exception {
+        Path extraA = writeProperties(tempDir.resolve("extra-a.properties"), "greeting.a", "from extra-a");
+        Path extraB = writeProperties(tempDir.resolve("extra-b.properties"), "greeting.b", "from extra-b");
+
+        SmallRyeConfig config = new SmallRyeConfigBuilder()
+                .addDiscoveredSources()
+                .addDefaultInterceptors()
+                .withSources(new PropertiesConfigSource(
+                        Map.of(SMALLRYE_CONFIG_LOCATIONS + "[0]", extraA.toUri().toString()), "indexed", 100))
+                .withSources(new PropertiesConfigSource(
+                        Map.of(SMALLRYE_CONFIG_LOCATIONS, extraB.toUri().toString()), "comma", 200))
+                .build();
+
+        assertNull(config.getConfigValue("greeting.a").getValue());
+        ConfigValue greetingB = config.getConfigValue("greeting.b");
+        assertEquals("from extra-b", greetingB.getValue());
+        assertEquals(200, greetingB.getConfigSourceOrdinal());
+    }
+
+    @Test
+    void indexedLocationsInHigherOrdinalOverrideCommaSeparated(@TempDir Path tempDir) throws Exception {
+        Path extraA = writeProperties(tempDir.resolve("extra-a.properties"), "greeting.a", "from extra-a");
+        Path extraB = writeProperties(tempDir.resolve("extra-b.properties"), "greeting.b", "from extra-b");
+
+        SmallRyeConfig config = new SmallRyeConfigBuilder()
+                .addDiscoveredSources()
+                .addDefaultInterceptors()
+                .withSources(new PropertiesConfigSource(
+                        Map.of(SMALLRYE_CONFIG_LOCATIONS + "[0]", extraA.toUri().toString()), "indexed", 200))
+                .withSources(new PropertiesConfigSource(
+                        Map.of(SMALLRYE_CONFIG_LOCATIONS, extraB.toUri().toString()), "comma", 100))
+                .build();
+
+        ConfigValue greetingA = config.getConfigValue("greeting.a");
+        assertEquals("from extra-a", greetingA.getValue());
+        assertEquals(200, greetingA.getConfigSourceOrdinal());
+        assertNull(config.getConfigValue("greeting.b").getValue());
+    }
+
+    @Test
+    void indexedLocationsStopAtFirstMissingIndex(@TempDir Path tempDir) throws Exception {
+        Path extraA = writeProperties(tempDir.resolve("extra-a.properties"), "greeting.a", "from extra-a");
+        Path extraC = writeProperties(tempDir.resolve("extra-c.properties"), "greeting.c", "from extra-c");
+
+        SmallRyeConfig config = new SmallRyeConfigBuilder()
+                .addDiscoveredSources()
+                .addDefaultInterceptors()
+                .withSources(config(
+                        SMALLRYE_CONFIG_LOCATIONS + "[0]", extraA.toUri().toString(),
+                        SMALLRYE_CONFIG_LOCATIONS + "[2]", extraC.toUri().toString()))
+                .build();
+
+        assertEquals("from extra-a", config.getConfigValue("greeting.a").getValue());
+        assertNull(config.getConfigValue("greeting.c").getValue());
+    }
+
+    @Test
+    void profileIndexedLocations(@TempDir Path tempDir) throws Exception {
+        Path extraA = writeProperties(tempDir.resolve("extra-a.properties"), "greeting.a", "from extra-a");
+        Path extraB = writeProperties(tempDir.resolve("extra-b.properties"), "greeting.b", "from extra-b");
+
+        SmallRyeConfig config = new SmallRyeConfigBuilder()
+                .addDiscoveredSources()
+                .addDefaultInterceptors()
+                .withProfile("dev")
+                .withSources(config(
+                        "%dev." + SMALLRYE_CONFIG_LOCATIONS + "[0]", extraA.toUri().toString(),
+                        "%prod." + SMALLRYE_CONFIG_LOCATIONS + "[0]", extraB.toUri().toString()))
+                .build();
+
+        assertEquals("from extra-a", config.getConfigValue("greeting.a").getValue());
+        assertNull(config.getConfigValue("greeting.b").getValue());
     }
 
     @Test
@@ -618,6 +738,15 @@ class PropertiesLocationConfigSourceFactoryTest {
             url = config.url().orElse(null);
             return Collections.emptyList();
         }
+    }
+
+    private static Path writeProperties(Path file, String key, String value) throws IOException {
+        Properties properties = new Properties();
+        properties.setProperty(key, value);
+        try (FileOutputStream out = new FileOutputStream(file.toFile())) {
+            properties.store(out, null);
+        }
+        return file;
     }
 
     private static SmallRyeConfig buildConfig(String... locations) {
