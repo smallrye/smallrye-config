@@ -13,7 +13,6 @@ import java.lang.reflect.UndeclaredThrowableException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
@@ -43,7 +42,6 @@ import io.smallrye.config._private.ConfigMessages;
  */
 public final class ConfigMappingContext {
     private final SmallRyeConfig config;
-    private final List<String> sortedPropertyNames;
     private final Map<Class<?>, Map<String, Object>> mappings = new IdentityHashMap<>();
     private final Map<Class<?>, Converter<?>> converterInstances = new IdentityHashMap<>();
 
@@ -62,13 +60,6 @@ public final class ConfigMappingContext {
             final MappingBuilder mappingBuilder) {
 
         this.config = config;
-        // unfortunately config.getPropertyNames() returns an Iterable so we can't size the list in advance
-        List<String> sorted = new ArrayList<>();
-        for (String name : config.getPropertyNames()) {
-            sorted.add(name);
-        }
-        Collections.sort(sorted);
-        this.sortedPropertyNames = sorted;
 
         for (Map.Entry<ConfigClass, Object> entry : mappingBuilder.getMappingsInstances().entrySet()) {
             Class<?> type = entry.getKey().getType();
@@ -447,13 +438,7 @@ public final class ConfigMappingContext {
                         if (mapKeyProperties.isEmpty()) {
                             // the map may be under a path with aliases
                             for (String mapPath : resolvePaths(path)) {
-                                // the names under the map path are contiguous in the sorted names
-                                int idx = Collections.binarySearch(sortedPropertyNames, mapPath);
-                                for (int i = idx >= 0 ? idx : -(idx + 1); i < sortedPropertyNames.size(); i++) {
-                                    String propertyName = sortedPropertyNames.get(i);
-                                    if (!propertyName.startsWith(mapPath)) {
-                                        break;
-                                    }
+                                for (String propertyName : config.getPropertyNames(mapPath)) {
                                     if (propertyName.length() > mapPath.length() + 1 // only consider properties bigger than the map path
                                             && (mapPath.isEmpty() || propertyName.charAt(mapPath.length()) == '.')) { // next char must be a dot (for the key)
 
@@ -1151,23 +1136,13 @@ public final class ConfigMappingContext {
         }
 
         private <G> boolean createRequiredInPath(final Class<G> groupType, final String path) {
-            int idx = Collections.binarySearch(sortedPropertyNames, path);
-            int startIdx = idx >= 0 ? idx : -(idx + 1);
-            if (startIdx >= sortedPropertyNames.size() || !sortedPropertyNames.get(startIdx).startsWith(path)) {
-                return false;
-            }
-
             // the candidates and the mapped names must be compared with the same naming strategy. The group may
             // declare its own strategy in its @ConfigMapping, so the mapped names are not necessarily in kebab-case
             // and both sides are normalized to kebab-case, which is the fixed point for all naming strategies.
             boolean normalize = !namingStrategy.equals(NamingStrategy.KEBAB_CASE);
             List<String> candidates = new ArrayList<>();
             int pathLength = path.length();
-            for (int i = startIdx; i < sortedPropertyNames.size(); i++) {
-                String name = sortedPropertyNames.get(i);
-                if (!name.startsWith(path)) {
-                    break;
-                }
+            for (String name : config.getPropertyNames(path)) {
                 String candidate = name.length() > pathLength && name.charAt(pathLength) == '.'
                         ? name.substring(pathLength + 1)
                         : name.substring(pathLength);

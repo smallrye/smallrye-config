@@ -1146,6 +1146,21 @@ public interface Config extends org.eclipse.microprofile.config.Config {
     Iterable<String> getPropertyNames();
 
     /**
+     * Returns the names of the configured keys in the specified prefix.
+     * <p>
+     * The prefix is matched by complete name segments, so the prefix <code>server</code> matches <code>server</code>,
+     * <code>server.host</code> and <code>server[0].host</code>, but not <code>server-other.host</code>. An empty prefix
+     * matches all names.
+     * <p>
+     * The names are retrieved from the same cached list as {@link SmallRyeConfig#getPropertyNames()}.
+     *
+     * @param prefix the prefix of the property names, without a trailing dot
+     * @return the names of the configured keys in the prefix, or empty if there are none
+     * @see SmallRyeConfig#getPropertyNames()
+     */
+    Iterable<String> getPropertyNames(String prefix);
+
+    /**
      * Provides a way to retrieve an updated list of all property names. The updated list replaces the cached list
      * returned by {@link SmallRyeConfig#getPropertyNames()}.
      *

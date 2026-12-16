@@ -2097,9 +2097,9 @@ class ConfigMappingInterfaceTest {
                 .withSources(config("unmapped.unmapped", "value", "unmapped.another", "value"))
                 .build());
 
-        assertEquals("SRCFG00050: unmapped.unmapped in KeyValuesConfigSource does not map to any root",
-                exception.getProblem(0).getMessage());
         assertEquals("SRCFG00050: unmapped.another in KeyValuesConfigSource does not map to any root",
+                exception.getProblem(0).getMessage());
+        assertEquals("SRCFG00050: unmapped.unmapped in KeyValuesConfigSource does not map to any root",
                 exception.getProblem(1).getMessage());
     }
 
@@ -3187,6 +3187,56 @@ class ConfigMappingInterfaceTest {
 
         interface Self {
             List<Self> self();
+        }
+    }
+
+    @Test
+    void optionalGroupNames() {
+        // a sibling name with the same prefix does not create the group
+        OptionalGroupNames mapping = new SmallRyeConfigBuilder()
+                .withMapping(OptionalGroupNames.class)
+                .withSources(config("optional-group.ab", "value"))
+                .build().getConfigMapping(OptionalGroupNames.class);
+        assertEquals("value", mapping.ab().orElse(null));
+        assertFalse(mapping.a().isPresent());
+        assertFalse(mapping.leaf().isPresent());
+        assertFalse(mapping.list().isPresent());
+
+        // the name of the group itself, with or without an index, creates the group
+        mapping = new SmallRyeConfigBuilder()
+                .withMapping(OptionalGroupNames.class)
+                .withSources(config(
+                        "optional-group.a.b", "b",
+                        "optional-group.leaf", "leaf",
+                        "optional-group.list[0]", "list"))
+                .build().getConfigMapping(OptionalGroupNames.class);
+        assertEquals("b", mapping.a().orElseThrow().b());
+        assertEquals("leaf", mapping.leaf().orElseThrow().value());
+        assertEquals(List.of("list"), mapping.list().orElseThrow().values());
+    }
+
+    @ConfigMapping(prefix = "optional-group")
+    interface OptionalGroupNames {
+        Optional<String> ab();
+
+        Optional<Group> a();
+
+        Optional<Leaf> leaf();
+
+        Optional<Leafs> list();
+
+        interface Group {
+            String b();
+        }
+
+        interface Leaf {
+            @WithParentName
+            String value();
+        }
+
+        interface Leafs {
+            @WithParentName
+            List<String> values();
         }
     }
 }

@@ -34,7 +34,6 @@ import java.util.TreeMap;
 import java.util.function.Consumer;
 import java.util.function.IntFunction;
 
-import org.eclipse.microprofile.config.Config;
 import org.eclipse.microprofile.config.spi.ConfigSource;
 import org.eclipse.microprofile.config.spi.Converter;
 import org.junit.jupiter.api.Test;
@@ -865,5 +864,29 @@ class SmallRyeConfigTest {
         assertEquals(2, propertyNames.size());
         assertTrue(propertyNames.contains("one"));
         assertTrue(propertyNames.contains("two"));
+    }
+
+    @Test
+    void propertyNamesPrefix() {
+        Config config = new SmallRyeConfigBuilder()
+                .withSources(config(
+                        "server", "1", "server.host", "1", "server[0]", "1", "server[1].host", "1",
+                        "server-other.host", "1", "server0", "1", "servers", "1", "server.secret", "1", "other.name", "1"))
+                .withSecretKeys("server.secret")
+                .build();
+
+        assertEquals(Set.of("server", "server.host", "server[0]", "server[1].host"), names(config, "server"));
+        assertEquals(Set.of("server", "server.host", "server[0]", "server[1].host", "server.secret"),
+                SecretKeys.doUnlocked(() -> names(config, "server")));
+        assertEquals(Set.of("server.host"), names(config, "server.host"));
+        assertEquals(Set.of("server[1].host"), names(config, "server[1]"));
+        assertEquals(Set.of("other.name"), names(config, "other"));
+        assertEquals(Set.of(), names(config, "serv"));
+        assertEquals(Set.of(), names(config, "unknown"));
+        assertEquals(stream(config.getPropertyNames().spliterator(), false).collect(toSet()), names(config, ""));
+    }
+
+    private static Set<String> names(final Config config, final String prefix) {
+        return stream(config.getPropertyNames(prefix).spliterator(), false).collect(toSet());
     }
 }
