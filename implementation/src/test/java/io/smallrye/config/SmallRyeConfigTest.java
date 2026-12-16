@@ -867,6 +867,26 @@ class SmallRyeConfigTest {
     }
 
     @Test
+    void indexedPropertiesNoCache() {
+        Map<String, String> configSource = new HashMap<>();
+        configSource.put("list[0]", "one");
+        configSource.put("list[1]", "two");
+        SmallRyeConfig config = new SmallRyeConfigBuilder()
+                .setCachePropertyNames(false)
+                .withSources(new MapBackedConfigSource("map", configSource) {
+                })
+                .build();
+
+        assertEquals(List.of("list[0]", "list[1]"), config.getIndexedProperties("list"));
+        assertEquals(List.of(0, 1), config.getIndexedPropertiesIndexes("list"));
+        assertEquals(List.of("one", "two"), config.getValues("list", String.class));
+        assertEquals(Optional.of(List.of("one", "two")), config.getOptionalValues("list", String.class));
+
+        configSource.put("list[2]", "three");
+        assertEquals(List.of("one", "two", "three"), config.getValues("list", String.class));
+    }
+
+    @Test
     void propertyNamesPrefix() {
         Config config = new SmallRyeConfigBuilder()
                 .withSources(config(
