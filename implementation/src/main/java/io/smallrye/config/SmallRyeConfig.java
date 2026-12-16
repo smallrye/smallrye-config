@@ -272,12 +272,12 @@ public class SmallRyeConfig implements Config, Serializable {
 
     public Map<String, String> getMapKeys(final String name) {
         Map<String, String> keys = new HashMap<>();
-        for (String propertyName : getPropertyNames()) {
+        for (String propertyName : getPropertyNames(name)) {
             if (propertyName.length() > name.length() + 1
                     && (name.isEmpty() || propertyName.charAt(name.length()) == '.')
                     && propertyName.startsWith(name)) {
                 String key = unquoted(propertyName, name.isEmpty() ? 0 : name.length() + 1);
-                keys.put(key, propertyName);
+                keys.putIfAbsent(key, propertyName);
             }
         }
         return keys;
@@ -302,13 +302,13 @@ public class SmallRyeConfig implements Config, Serializable {
 
     public Map<String, String> getMapIndexedKeys(final String name) {
         Map<String, String> keys = new HashMap<>();
-        for (String propertyName : getPropertyNames()) {
+        for (String propertyName : getPropertyNames(name)) {
             if (propertyName.length() > name.length() + 1
                     && (name.isEmpty() || propertyName.charAt(name.length()) == '.')
                     && propertyName.startsWith(name)) {
                 String unindexedName = unindexed(propertyName);
                 String key = unquoted(unindexedName, name.isEmpty() ? 0 : name.length() + 1);
-                keys.put(key, unindexedName);
+                keys.putIfAbsent(key, unindexedName);
             }
         }
         return keys;
@@ -644,6 +644,11 @@ public class SmallRyeConfig implements Config, Serializable {
     @Override
     public Iterable<String> getPropertyNames() {
         return configSources.getPropertyNames().get();
+    }
+
+    @Override
+    public Iterable<String> getPropertyNames(final String prefix) {
+        return configSources.getPropertyNames().get().in(prefix);
     }
 
     @Override
@@ -1188,7 +1193,7 @@ public class SmallRyeConfig implements Config, Serializable {
                 this.cachePropertyNames = cachePropertyNames;
             }
 
-            Iterable<String> get() {
+            NamesIterable get() {
                 if (!cachePropertyNames || names.get().isEmpty()) {
                     return latest();
                 }
@@ -1201,7 +1206,7 @@ public class SmallRyeConfig implements Config, Serializable {
                 return names.get().indexed();
             }
 
-            Iterable<String> latest() {
+            NamesIterable latest() {
                 Set<String> names = new HashSet<>();
                 Set<String> secretNames = new HashSet<>();
                 Map<String, Map<Integer, String>> indexed = new HashMap<>();
@@ -1252,9 +1257,22 @@ public class SmallRyeConfig implements Config, Serializable {
             }
 
             private record Names(
-                    Set<String> names,
-                    Set<String> secretNames,
+                    List<String> names,
+                    List<String> secretNames,
                     Map<String, Map<Integer, String>> indexed) {
+
+                Names(
+                        final Set<String> names,
+                        final Set<String> secretNames,
+                        final Map<String, Map<Integer, String>> indexed) {
+                    this(sorted(names), sorted(secretNames), indexed);
+                }
+
+                private static List<String> sorted(final Set<String> names) {
+                    List<String> sorted = new ArrayList<>(names);
+                    Collections.sort(sorted);
+                    return Collections.unmodifiableList(sorted);
+                }
 
                 boolean isEmpty() {
                     return names.isEmpty() && secretNames.isEmpty() && indexed.isEmpty();
@@ -1266,7 +1284,7 @@ public class SmallRyeConfig implements Config, Serializable {
             }
 
             private static class NamesIterable implements Iterable<String> {
-                private final List<Set<String>> names;
+                private final List<List<String>> names;
 
                 public NamesIterable(final Names names) {
                     if (SecretKeys.isLocked()) {
@@ -1276,26 +1294,48 @@ public class SmallRyeConfig implements Config, Serializable {
                     }
                 }
 
+                private NamesIterable(final List<List<String>> names) {
+                    this.names = names;
+                }
+
+                NamesIterable in(final String prefix) {
+                    if (prefix.isEmpty()) {
+                        return this;
+                    }
+
+                    List<List<String>> in = new ArrayList<>(names.size() * 3);
+                    for (List<String> sorted : names) {
+                        // each range ends at the character that follows the one it starts with
+                        in.add(range(sorted, prefix, prefix + '\0')); // foo.bar
+                        in.add(range(sorted, prefix + '.', prefix + '/')); // foo.bar.baz
+                        in.add(range(sorted, prefix + '[', prefix + '\\')); // foo.bar[0]
+                    }
+                    return new NamesIterable(in);
+                }
+
+                private static List<String> range(final List<String> sorted, final String from, final String to) {
+                    return sorted.subList(indexOf(sorted, from), indexOf(sorted, to));
+                }
+
+                private static int indexOf(final List<String> sorted, final String name) {
+                    int idx = Collections.binarySearch(sorted, name);
+                    return idx >= 0 ? idx : -(idx + 1);
+                }
+
                 @Override
                 @SuppressWarnings("NullableProblems")
                 public Iterator<String> iterator() {
                     // a new Iterator of the names for each call, so the Iterable can be iterated multiple times
-                    Iterator<Set<String>> namesIterators = names.iterator();
+                    Iterator<List<String>> namesIterators = names.iterator();
                     return new Iterator<>() {
                         Iterator<String> current = namesIterators.next().iterator();
 
                         @Override
                         public boolean hasNext() {
-                            if (current.hasNext()) {
-                                return true;
-                            } else {
-                                if (namesIterators.hasNext()) {
-                                    current = namesIterators.next().iterator();
-                                    return current.hasNext();
-                                } else {
-                                    return false;
-                                }
+                            while (!current.hasNext() && namesIterators.hasNext()) {
+                                current = namesIterators.next().iterator();
                             }
+                            return current.hasNext();
                         }
 
                         @Override

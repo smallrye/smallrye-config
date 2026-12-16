@@ -1101,4 +1101,32 @@ public class ConfigMappingCollectionsTest {
             String value();
         }
     }
+
+    @Test
+    void mapLeafKeys() {
+        SmallRyeConfig config = new SmallRyeConfigBuilder()
+                .withMapping(MapLeafKeys.class)
+                .withMappingIgnore("map-leaf-keys.**")
+                .withSources(config(
+                        "map-leaf-keys.values-other.key", "ignored",
+                        "map-leaf-keys.values.key", "unquoted",
+                        "map-leaf-keys.values.\"key\"", "quoted",
+                        "map-leaf-keys.values0.key", "ignored",
+                        "map-leaf-keys.lists-other.key[0]", "ignored",
+                        "map-leaf-keys.lists.key[0]", "unquoted",
+                        "map-leaf-keys.lists.\"key\"[0]", "quoted",
+                        "map-leaf-keys.lists0.key[0]", "ignored"))
+                .build();
+
+        MapLeafKeys mapping = config.getConfigMapping(MapLeafKeys.class);
+        assertEquals(Map.of("key", "quoted"), mapping.values());
+        assertEquals(Map.of("key", List.of("quoted")), mapping.lists());
+    }
+
+    @ConfigMapping(prefix = "map-leaf-keys")
+    interface MapLeafKeys {
+        Map<String, String> values();
+
+        Map<String, List<String>> lists();
+    }
 }
