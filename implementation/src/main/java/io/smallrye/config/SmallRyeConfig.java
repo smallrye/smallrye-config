@@ -1252,6 +1252,8 @@ public class SmallRyeConfig implements Config, Serializable {
                     this.names.compareAndSet(this.names.get(), all);
                     return new NamesIterable(this.names.get());
                 } else {
+                    // not used as a cache, but indexed() reads the names from here
+                    this.names.set(all);
                     return new NamesIterable(all);
                 }
             }
