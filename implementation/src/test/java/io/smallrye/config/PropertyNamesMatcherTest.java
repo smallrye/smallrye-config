@@ -284,4 +284,16 @@ class PropertyNamesMatcherTest {
         assertEquals("literal", matcher.get("star.\"*\".literal"));
         assertEquals("wildcard", matcher.get("star.any.wildcard"));
     }
+
+    @Test
+    void quotedStarIsWildcard() {
+        PropertyNamesMatcher<String> matcher = new PropertyNamesMatcher<>();
+        matcher.add("map.named.*", "named");
+        matcher.add("map.\"*\".value", "wildcard");
+
+        assertEquals("wildcard", matcher.get("map.any.value"));
+        assertEquals("wildcard", matcher.get("map.*.value"));
+        assertEquals("wildcard", matcher.get("map.\"*\".value"));
+        assertEquals("named", matcher.get("map.named.value"));
+    }
 }
