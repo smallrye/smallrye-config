@@ -232,6 +232,8 @@ public class PropertyNamesMatcher<T> {
 
     public static final class Node<T> {
         String path;
+        // The path without quotes and escapes, to find the same segment when adding names
+        String segment;
         T value;
         Node<T>[] children;
         Node<T> wildcard;
@@ -240,9 +242,12 @@ public class PropertyNamesMatcher<T> {
 
         @SuppressWarnings("unchecked")
         public Node<T> findOrCreate(NameIterator ni) {
-            if (children != null) {
+            int offset = ni.getPosition() + 1;
+            // A star is the wildcard node, so it must not match a child with a quoted star
+            boolean star = ni.getName().startsWith("*", offset) && ni.getNextEnd() - offset == 1;
+            if (children != null && !star) {
                 for (Node<T> child : children) {
-                    if (ni.nextSegmentEquals(child.path)) {
+                    if (ni.nextSegmentEquals(child.segment)) {
                         return child;
                     }
                 }
@@ -253,8 +258,12 @@ public class PropertyNamesMatcher<T> {
             }
 
             Node<T> child = new Node<>();
-            int offset = ni.getPosition() + 1;
             child.path = ni.getName().substring(offset, ni.getNextEnd());
+            if (child.path.indexOf('"') == -1 && child.path.indexOf('\\') == -1) {
+                child.segment = child.path;
+            } else {
+                child.segment = ni.getNextSegment();
+            }
             if (child.path.equals("*")) {
                 wildcard = child;
             } else {

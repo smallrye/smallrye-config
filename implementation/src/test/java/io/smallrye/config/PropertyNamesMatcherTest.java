@@ -236,4 +236,52 @@ class PropertyNamesMatcherTest {
         assertEquals("map", matcher.get("map.key.value"));
         assertFalse(matcher.matches("my.prop.nested"));
     }
+
+    @Test
+    void wildcardsInSameQuotedSegment() {
+        PropertyNamesMatcher<String> matcher = new PropertyNamesMatcher<>();
+        matcher.add("map.\"quoted.key\".*.one", "1");
+        matcher.add("map.\"quoted.key\".*.two", "2");
+
+        assertEquals("1", matcher.get("map.\"quoted.key\".nested.one"));
+        assertEquals("2", matcher.get("map.\"quoted.key\".nested.two"));
+        assertTrue(matcher.matches("map.\"quoted.key\".nested.one"));
+        assertTrue(matcher.matches("map.\"quoted.key\".nested.two"));
+    }
+
+    @Test
+    void wildcardsInSameEscapedSegment() {
+        PropertyNamesMatcher<String> matcher = new PropertyNamesMatcher<>();
+        matcher.add("map.escaped\\.key.*.one", "1");
+        matcher.add("map.escaped\\.key.*.two", "2");
+
+        assertEquals("1", matcher.get("map.escaped\\.key.nested.one"));
+        assertEquals("2", matcher.get("map.escaped\\.key.nested.two"));
+    }
+
+    @Test
+    void wildcardsInSameSegmentQuotedAndUnquoted() {
+        PropertyNamesMatcher<String> matcher = new PropertyNamesMatcher<>();
+        matcher.add("map.\"key\".*.one", "1");
+        matcher.add("map.key.*.two", "2");
+
+        assertEquals("1", matcher.get("map.key.nested.one"));
+        assertEquals("2", matcher.get("map.key.nested.two"));
+        assertEquals("1", matcher.get("map.\"key\".nested.one"));
+        assertEquals("2", matcher.get("map.\"key\".nested.two"));
+    }
+
+    @Test
+    void wildcardsInSameQuotedSegmentWithStar() {
+        PropertyNamesMatcher<String> matcher = new PropertyNamesMatcher<>();
+        matcher.add("map.\"a*\".*.one", "1");
+        matcher.add("map.\"a*\".*.two", "2");
+        matcher.add("star.\"*\".literal", "literal");
+        matcher.add("star.*.wildcard", "wildcard");
+
+        assertEquals("1", matcher.get("map.\"a*\".nested.one"));
+        assertEquals("2", matcher.get("map.\"a*\".nested.two"));
+        assertEquals("literal", matcher.get("star.\"*\".literal"));
+        assertEquals("wildcard", matcher.get("star.any.wildcard"));
+    }
 }
