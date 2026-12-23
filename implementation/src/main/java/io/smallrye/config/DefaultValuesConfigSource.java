@@ -80,6 +80,12 @@ public final class DefaultValuesConfigSource extends AbstractConfigSource {
     }
 
     public static class Defaults extends PropertyNamesMatcher<String> {
-
+        // A name without a value and without wildcards never provides a default, so there is no need to keep it
+        @Override
+        protected void add(final String name, final String value) {
+            if (value != null || name.indexOf('*') != -1) {
+                super.add(name, value);
+            }
+        }
     }
 }
