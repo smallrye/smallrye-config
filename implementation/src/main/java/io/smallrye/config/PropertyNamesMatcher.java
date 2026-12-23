@@ -1,6 +1,7 @@
 package io.smallrye.config;
 
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Map.Entry;
@@ -236,15 +237,16 @@ public class PropertyNamesMatcher<T> {
         String segment;
         T value;
         Node<T>[] children;
+        // The children are sorted by path, while none of them has quotes, escapes or indexes
+        boolean sorted = true;
         Node<T> wildcard;
         boolean terminal;
         boolean greedy;
 
         @SuppressWarnings("unchecked")
         public Node<T> findOrCreate(NameIterator ni) {
-            int offset = ni.getPosition() + 1;
-            // A star is the wildcard node, so it must not match a child with a quoted star
-            boolean star = ni.getName().startsWith("*", offset) && ni.getNextEnd() - offset == 1;
+            // A star is the wildcard node, with or without quotes
+            boolean star = ni.nextSegmentEquals("*");
             if (children != null && !star) {
                 for (Node<T> child : children) {
                     if (ni.nextSegmentEquals(child.segment)) {
@@ -253,18 +255,19 @@ public class PropertyNamesMatcher<T> {
                 }
             }
 
-            if (wildcard != null && ni.nextSegmentEquals("*")) {
+            if (wildcard != null && star) {
                 return wildcard;
             }
 
             Node<T> child = new Node<>();
+            int offset = ni.getPosition() + 1;
             child.path = ni.getName().substring(offset, ni.getNextEnd());
             if (child.path.indexOf('"') == -1 && child.path.indexOf('\\') == -1) {
                 child.segment = child.path;
             } else {
                 child.segment = ni.getNextSegment();
             }
-            if (child.path.equals("*")) {
+            if (star) {
                 wildcard = child;
             } else {
                 if (children != null) {
@@ -273,6 +276,11 @@ public class PropertyNamesMatcher<T> {
                     children = new Node[1];
                 }
                 children[children.length - 1] = child;
+                if (sorted && isPlain(child.path, 0, child.path.length())) {
+                    Arrays.sort(children, Comparator.comparing(node -> node.path));
+                } else {
+                    sorted = false;
+                }
             }
             return child;
         }
@@ -284,9 +292,14 @@ public class PropertyNamesMatcher<T> {
 
             int offset = ni.getPosition() + 1;
             int len = ni.getNextEnd() - offset;
-            // A literal * segment in the input must only be handled by the wildcard node, not matched
+            // A plain segment only matches the same path, so no need to check every child
+            if (sorted && isPlain(ni.getName(), offset, len)) {
+                int index = search(ni.getName(), offset, len);
+                return index >= 0 ? children[index] : null;
+            }
+            // A * segment in the input, with or without quotes, must only be handled by the wildcard node, not matched
             // against named children via PropertyName.equals (which treats * as a wildcard bidirectionally)
-            if (len == 1 && ni.getName().charAt(offset) == '*') {
+            if (ni.nextSegmentEquals("*")) {
                 return null;
             }
             for (Node<T> child : children) {
@@ -295,6 +308,41 @@ public class PropertyNamesMatcher<T> {
                 }
             }
             return null;
+        }
+
+        private static boolean isPlain(String name, int offset, int len) {
+            for (int i = offset; i < offset + len; i++) {
+                char c = name.charAt(i);
+                if (c == '.' || c == '"' || c == '*' || c == '[' || c == ']' || c == '\\') {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // Binary search in the sorted children, with the same result as Arrays.binarySearch
+        private int search(String name, int offset, int len) {
+            int low = 0;
+            int high = children.length - 1;
+            while (low <= high) {
+                int mid = (low + high) >>> 1;
+                String path = children[mid].path;
+                int compare = 0;
+                for (int i = 0; i < path.length() && i < len && compare == 0; i++) {
+                    compare = path.charAt(i) - name.charAt(offset + i);
+                }
+                if (compare == 0) {
+                    compare = path.length() - len;
+                }
+                if (compare < 0) {
+                    low = mid + 1;
+                } else if (compare > 0) {
+                    high = mid - 1;
+                } else {
+                    return mid;
+                }
+            }
+            return -(low + 1);
         }
     }
 }
