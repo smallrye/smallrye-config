@@ -1289,7 +1289,7 @@ public class SmallRyeConfig implements Config, Serializable {
                 private final List<List<String>> names;
 
                 public NamesIterable(final Names names) {
-                    if (SecretKeys.isLocked()) {
+                    if (names.secretNames().isEmpty() || SecretKeys.isLocked()) {
                         this.names = List.of(names.names());
                     } else {
                         this.names = List.of(names.names(), names.secretNames());
